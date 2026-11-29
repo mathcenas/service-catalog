@@ -124,12 +124,13 @@ export async function resolveTaskInTracker(
   note: string,
   apiKey: string,
   baseUrl: string,
+  hours?: number,   // horas a cargar si la tarea no tiene (Task Tracker no pisa las cargadas a mano)
 ): Promise<{ ok: boolean; error?: string }> {
   try {
     const res = await fetch(`${baseUrl}/api/tasks/${encodeURIComponent(taskId)}/resolve`, {
       method: "POST",
       headers: { "Content-Type": "application/json", "Authorization": `Bearer ${apiKey}` },
-      body: JSON.stringify({ note }),
+      body: JSON.stringify(hours ? { note, hours } : { note }),
     });
     if (res.ok) return { ok: true };
     const text = await res.text().catch(() => "");

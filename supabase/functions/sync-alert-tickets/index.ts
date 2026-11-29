@@ -20,6 +20,7 @@ const HEALTH_HOURS = 3;          // reporte de system-health más viejo que esto
 const ROUTER_DEFAULT_INTERVAL_S = 8 * 3600;
 const routerEveryH = (p: any) => (Number(p?.report_interval_s) || ROUTER_DEFAULT_INTERVAL_S) / 3600;
 const NOTE_EVERY_HOURS = 24;     // aunque nada cambie, una nota por día con el estado actual
+const WORKED_AFTER_HOURS = 24;   // abierta más que esto: el cierre automático carga 1 h de trabajo
 // Problemas pasajeros que solos no justifican un ticket (un pico de CPU o RAM)
 const TRANSIENT_ISSUE = /^(CPU alta|RAM alta|Load alto)/i;
 const FREQUENCY_LABEL: Record<number, string> = { 26: "diario", 74: "días hábiles", 194: "semanal", 770: "mensual" };
@@ -242,10 +243,14 @@ Deno.serve(async (req) => {
       result.waiting_to_resolve++;
       continue;
     }
-    const hours = Math.max(1, Math.round((Date.now() - new Date(row.opened_at).getTime()) / 3_600_000));
-    const note = `Resuelto: la alerta desapareció. Abierta el ${fmtUY(row.opened_at)}, última vez vista el ${fmtUY(row.last_seen_at)} (${hours} h en total). Cierre automático de Service Catalog.`;
+    const openH = Math.max(1, Math.round((Date.now() - new Date(row.opened_at).getTime()) / 3_600_000));
+    const openFor = openH < 48 ? `${openH} h` : `${Math.round(openH / 24)} días`;
+    // Más de un día abierta: hoy nada se arregla solo, así que alguien trabajó en ella (respaldo a
+    // mano, actualización…). Se carga 1 h si la tarea no tiene horas; las cargadas a mano no se tocan.
+    const workHours = openH > WORKED_AFTER_HOURS ? 1 : 0;
+    const note = `Resuelto: la alerta desapareció. Abierta el ${fmtUY(row.opened_at)}, última vez vista el ${fmtUY(row.last_seen_at)} (estuvo abierta ${openFor}).${workHours ? " Se cargó 1 h de trabajo." : ""} Cierre automático de Service Catalog.`;
     if (row.tt_task_id && TT_API_KEY && TT_BASE) {
-      const r = await resolveTaskInTracker(row.tt_task_id, note, TT_API_KEY, TT_BASE);
+      const r = await resolveTaskInTracker(row.tt_task_id, note, TT_API_KEY, TT_BASE, workHours || undefined);
       if (!r.ok) {
         await supabase.from("alert_tickets").update({ clear_count: clear, tt_error: `Cierre: ${r.error}` }).eq("id", row.id);
         result.errors.push(`${row.alert_key}: ${r.error}`);
