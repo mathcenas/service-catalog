@@ -1,5 +1,5 @@
 # ==============================================================
-# mk-baseline.rsc  v1.0.1
+# mk-baseline.rsc  v1.0.2
 # Estándar Cenas para los MikroTik de los clientes. Aplica lo que falta SIN pisar lo que
 # ya está y sin cortar servicio. Lo que puede cortar (mover la IP al bridge, loop-protect,
 # cerrar Winbox) NO lo toca: solo lo avisa, para hacerlo fuera de hora.
@@ -232,25 +232,16 @@
 }
 
 # ── Avisos (no se tocan: pueden cortar servicio) ─────────────
-# Regla que descarta lo que entra de Internet: un drop de input sin otras condiciones (sin puerto,
-# protocolo ni origen) por la lista WAN, por !LAN, por una interfaz o que corta todo. Se revisa regla
-# por regla: en algunas versiones "find where in-interface-list=\"!LAN\"" no encuentra la negada.
+# Regla que descarta lo que entra de Internet: un drop de input sin protocolo, puerto ni origen, por
+# lista/interfaz (WAN, !LAN, pppoe…) o que corta todo. Se lee la regla entera como texto (como la muestra
+# "get"): en algunas versiones los filtros por campo ("find where in-interface-list=…", "disabled=no")
+# no encuentran la regla aunque esté.
 :local dropWan false
-:foreach r in=[/ip/firewall/filter/find where chain=input action=drop disabled=no] do={
-  :local fIil ""
-  :local fIi ""
-  :local fSa ""
-  :local fSal ""
-  :local fDp ""
-  :local fPr ""
-  :do { :set fIil [:tostr [/ip/firewall/filter/get $r in-interface-list]] } on-error={}
-  :do { :set fIi [:tostr [/ip/firewall/filter/get $r in-interface]] } on-error={}
-  :do { :set fSa [:tostr [/ip/firewall/filter/get $r src-address]] } on-error={}
-  :do { :set fSal [:tostr [/ip/firewall/filter/get $r src-address-list]] } on-error={}
-  :do { :set fDp [:tostr [/ip/firewall/filter/get $r dst-port]] } on-error={}
-  :do { :set fPr [:tostr [/ip/firewall/filter/get $r protocol]] } on-error={}
-  :if ($fSa = "" && $fSal = "" && $fDp = "" && $fPr = "") do={
-    :if ($fIil~"LAN" || $fIil~"WAN" || $fIi != "" || $fIil = "") do={ :set dropWan true }
+:foreach r in=[/ip/firewall/filter/find where chain=input action=drop] do={
+  :local fAll ""
+  :do { :set fAll [:tostr [/ip/firewall/filter/get $r]] } on-error={}
+  :if ($fAll != "" && !($fAll~"disabled=(true|yes)") && !($fAll~"protocol=") && !($fAll~"dst-port=") && !($fAll~"src-address") && !($fAll~"connection-state=")) do={
+    :set dropWan true
   }
 }
 :if (!$dropWan) do={
