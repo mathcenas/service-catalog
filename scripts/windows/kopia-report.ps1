@@ -10,12 +10,24 @@
 #
 # Ejemplo Task Scheduler (diario a las 7am):
 #   powershell.exe -NoProfile -ExecutionPolicy Bypass -File "C:\Scripts\kopia-report.ps1"
+#
+# Un segundo repositorio (ej. otro disco) que reporta a otro servicio del portal (1.5.0):
+#   kopia-report.ps1 -KopiaConfig "C:\Users\X\AppData\Roaming\kopia\repository-2.config" `
+#                    -ServiceId "<id del servicio>" -IngestSecret "<ingest secret de ese servicio>"
 # =============================================================
+param(
+    [string]$KopiaConfig  = "",   # otra conexión de Kopia (archivo .config); vacío = $KOPIA_CONFIG o la de KopiaUI
+    [string]$ServiceId    = "",   # reportar a otro servicio del portal en vez de $SERVICE_ID
+    [string]$IngestSecret = ""    # el ingest secret de ese servicio
+)
 
 . "$PSScriptRoot\config.ps1"
+if ($KopiaConfig)  { $KOPIA_CONFIG  = $KopiaConfig }
+if ($ServiceId)    { $SERVICE_ID    = $ServiceId }
+if ($IngestSecret) { $INGEST_SECRET = $IngestSecret }
 [System.Net.WebRequest]::DefaultWebProxy = New-Object System.Net.WebProxy
 
-$SCRIPT_VERSION = "1.4.0"
+$SCRIPT_VERSION = "1.5.0"
 
 try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}
 $OutputEncoding = [System.Text.Encoding]::UTF8
