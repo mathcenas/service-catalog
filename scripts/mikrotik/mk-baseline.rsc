@@ -1,5 +1,5 @@
 # ==============================================================
-# mk-baseline.rsc  v1.0.2
+# mk-baseline.rsc  v1.0.3
 # Estándar Cenas para los MikroTik de los clientes. Aplica lo que falta SIN pisar lo que
 # ya está y sin cortar servicio. Lo que puede cortar (mover la IP al bridge, loop-protect,
 # cerrar Winbox) NO lo toca: solo lo avisa, para hacerlo fuera de hora.
@@ -7,7 +7,7 @@
 # Qué aplica:
 #   1. Apaga servicios del router inseguros o que no se usan: telnet, ftp, www, api, api-ssl
 #      (Winbox, SSH y www-ssl quedan como están)
-#   2. Log a disco de critical, interface y netwatch (no se pierde al reiniciar)
+#   2. Log a disco de critical, interface y netwatch sin debug (no se pierde al reiniciar)
 #   3. Netwatch cada 10 s: gateway del proveedor, Internet (8.8.8.8) y los equipos de $netwatchHosts
 #   4. Si la VPN PPTP está prendida:
 #        - lista "pais-uy" (script uy-list, ver mk-uy-list.rsc) y su scheduler semanal
@@ -69,10 +69,20 @@
   }
   :if (!$found) do={
     :do {
-      /system/logging/add topics=$t action=disk
+      # netwatch sin debug: si no, guarda una línea por cada ping (cada 10 s) y gasta la flash
+      :if ($t = "netwatch") do={ /system/logging/add topics=netwatch,!debug action=disk } else={ /system/logging/add topics=$t action=disk }
       :put ("+ log a disco: " . $t)
       :set changes ($changes + 1)
     } on-error={ :put ("! no se pudo agregar el log a disco de " . $t) ; :set warns ($warns + 1) }
+  }
+}
+# Versiones anteriores (o a mano) agregaban netwatch con debug: sacárselo
+:foreach lg in=[/system/logging/find where action="disk"] do={
+  :local tp [:tostr [/system/logging/get $lg topics]]
+  :if ([:typeof [:find $tp "netwatch"]] = "num" && [:typeof [:find $tp "!debug"]] != "num") do={
+    /system/logging/set $lg topics=netwatch,!debug
+    :put "+ log de netwatch sin debug (no guarda cada ping)"
+    :set changes ($changes + 1)
   }
 }
 
