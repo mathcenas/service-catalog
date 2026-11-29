@@ -145,7 +145,7 @@ servicio. Requiere RouterOS 7.13+.
 
 **Aplica:**
 - apaga telnet, ftp, www, api y api-ssl (Winbox, SSH y www-ssl quedan como están);
-- log a disco de `critical`, `interface` y `netwatch` (no se pierde al reiniciar);
+- log a disco de `critical`, `interface` y `netwatch,!debug` (no se pierde al reiniciar; sin debug, que escribe una línea por cada ping);
 - netwatch cada 10 s del gateway del proveedor, de Internet (8.8.8.8) y de `netwatchHosts`; cada caída y vuelta queda en el log como `NW DOWN …` / `NW UP …`;
 - si la VPN PPTP está prendida: scheduler semanal de `uy-list`, la regla que acepta PPTP pasa a aceptar solo `pais-uy`, regla "PPTP para Kuma" antes de esa, y el **bloqueo de fuerza bruta** (4 reglas al principio de `input`, ver abajo);
 - deshabilita (no borra) las reglas que aceptan SSTP, L2TP o IPsec si esos servicios están apagados y no hay túneles IPsec;
