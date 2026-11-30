@@ -220,6 +220,49 @@ Deno.serve(async (req: Request) => {
           console.error("mk-network: no se pudo mandar la topología", e);
         }
       }
+
+      // Equipos de la LAN (tabla ARP): solo se guardan en los sitios que lo activaron (sites.keep_lan_hosts).
+      // A los que ya existen (vecinos o guardados antes) solo se les actualiza IP, puerto y última vez visto:
+      // nombre, tipo, visibilidad y servicio asignados a mano no se tocan. Nunca se borra ninguno.
+      const hosts = Array.isArray(payload.hosts) ? payload.hosts : [];
+      if (service.site_id && hosts.length) {
+        try {
+          const { data: site } = await supabaseAdmin.from("sites").select("keep_lan_hosts").eq("id", service.site_id).maybeSingle();
+          if (site?.keep_lan_hosts) {
+            const now = new Date().toISOString();
+            const macRe = /^([0-9A-F]{2}:){5}[0-9A-F]{2}$/;
+            const seen = new Map<string, { ip: string; port: string }>();
+            for (const h of hosts) {
+              const mac = String(h?.mac ?? "").trim().toUpperCase();
+              if (macRe.test(mac)) seen.set(mac, { ip: String(h?.ip ?? ""), port: String(h?.port ?? "") });
+            }
+            const { data: existing } = await supabaseAdmin.from("net_devices")
+              .select("mac_address, raw_data").eq("site_id", service.site_id).in("mac_address", [...seen.keys()]);
+            const known = new Map((existing ?? []).map((d: any) => [String(d.mac_address).toUpperCase(), d.raw_data]));
+            // Uno por uno (un upsert parcial choca con el NOT NULL de name)
+            const updates = [...seen].filter(([m]) => known.has(m)).map(([m, h]) => {
+              const raw = known.get(m);
+              return supabaseAdmin.from("net_devices").update({
+                ip_address: h.ip || null, last_seen: now, updated_at: now,
+                raw_data: { ...(raw && typeof raw === "object" ? raw : {}), lan_port: h.port },
+              }).eq("site_id", service.site_id).eq("mac_address", m);
+            });
+            const inserts = [...seen].filter(([m]) => !known.has(m)).map(([m, h]) => ({
+              site_id: service.site_id, mac_address: m, ip_address: h.ip || null, name: h.ip || m,
+              device_type: "endpoint", status: "online", source: "mikrotik-lan", raw_data: { lan_port: h.port },
+              last_seen: now, updated_at: now,
+            }));
+            const failed = (await Promise.all(updates)).filter(r => r.error).length;
+            if (failed) console.error(`mk-network: hosts (actualizar) ${failed} con error`);
+            if (inserts.length) {
+              const { error } = await supabaseAdmin.from("net_devices").insert(inserts);
+              if (error) console.error("mk-network: hosts (nuevos)", error.message);
+            }
+          }
+        } catch (e) {
+          console.error("mk-network: no se pudieron guardar los equipos de la LAN", e);
+        }
+      }
     }
 
     // source = "rdp" — persistir anydesk_id en specifications

@@ -929,10 +929,12 @@ function BackupStatus({ services, backups, kopiaDest = {} }: { services: Service
           // Group by job_name, preserving order (most recent first per group)
           // Offline copies are shown separately in the custody panel below
           const byJob = new Map<string, ServiceBackup[]>();
+          // El resumen diario de Veeam repite los trabajos que ya se listan (y su nombre cambia con la cantidad).
+          // Solo el de Veeam: el backup de Linux (backup.sh) también se llama "Resumen diario (1 job)" y es el
+          // backup en sí (el job viejo "<host> backup" queda como retirado).
           for (const b of svcBackups) {
             if (isOfflineBackup(b.job_name)) continue;
-            // El resumen diario de Veeam repite los trabajos que ya se listan (y su nombre cambia con la cantidad)
-            if (/^(veeam\s*-\s*)?resumen diario\b/i.test(b.job_name || '')) continue;
+            if (/^veeam\s*-\s*resumen diario\b/i.test(b.job_name || '')) continue;
             const key = b.job_name || '';
             if (!byJob.has(key)) byJob.set(key, []);
             byJob.get(key)!.push(b);
