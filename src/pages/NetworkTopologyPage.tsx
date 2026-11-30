@@ -5,7 +5,7 @@ import { supabase, Client } from '../lib/supabase';
 import type { DeviceNodeData, DeviceStatus } from '../components/nodes/DeviceNode';
 import { guessDeviceKind, type DeviceKind } from '../components/nodes/deviceIcons';
 
-type Site = { id: string; name: string; city?: string };
+type Site = { id: string; name: string; city?: string; keep_lan_hosts?: boolean };
 
 type ServiceRow = {
   id: string;
@@ -74,6 +74,7 @@ export type DiscoveredDevice = {
   last_seen: string | null;
   service_id: string | null;
   map_visibility: 'auto' | 'show' | 'hide';
+  raw_data?: { lan_port?: string } | null;
 };
 type NetLink = { source_device_id: string; target_device_id: string; source_port: string | null; target_port: string | null; link_type: string | null };
 
@@ -241,7 +242,7 @@ export default function NetworkTopologyPage() {
   // Load sites when client changes
   useEffect(() => {
     if (!clientId) return;
-    supabase.from('sites').select('id, name, city').eq('client_id', clientId).order('name')
+    supabase.from('sites').select('id, name, city, keep_lan_hosts').eq('client_id', clientId).order('name')
       .then(({ data }) => {
         const list = (data ?? []) as Site[];
         setSites(list);
@@ -271,7 +272,7 @@ export default function NetworkTopologyPage() {
 
     // Equipos y enlaces que descubre el router (por sitio; en "Todos", los de todos los sitios del cliente)
     let devQuery = supabase.from('net_devices')
-      .select('id, site_id, name, device_type, ip_address, mac_address, model, last_seen, service_id, map_visibility, sites!inner(client_id)')
+      .select('id, site_id, name, device_type, ip_address, mac_address, model, last_seen, service_id, map_visibility, raw_data, sites!inner(client_id)')
       .eq('sites.client_id', clientId);
     let linkQuery = supabase.from('net_links')
       .select('source_device_id, target_device_id, source_port, target_port, link_type, sites!inner(client_id)')
@@ -808,6 +809,8 @@ export default function NetworkTopologyPage() {
         <DiscoveredPanel
           devices={discovered}
           services={svcOptions}
+          site={selectedSite}
+          onSiteChanged={keep => setSites(list => list.map(x => x.id === siteId ? { ...x, keep_lan_hosts: keep } : x))}
           onChanged={() => setRefreshKey(k => k + 1)}
         />
       )}
@@ -837,12 +840,21 @@ export default function NetworkTopologyPage() {
 }
 
 /** Lista de todo lo que vio el router: qué se muestra en el mapa y a qué servicio corresponde */
-function DiscoveredPanel({ devices, services, onChanged }: {
+function DiscoveredPanel({ devices, services, site, onSiteChanged, onChanged }: {
   devices: DiscoveredDevice[];
   services: { id: string; name: string }[];
+  site?: Site;
+  onSiteChanged: (keep: boolean) => void;
   onChanged: () => void;
 }) {
   const [busy, setBusy] = useState<string | null>(null);
+  const toggleKeepLan = async () => {
+    if (!site) return;
+    const keep = !site.keep_lan_hosts;
+    const { error } = await supabase.from('sites').update({ keep_lan_hosts: keep }).eq('id', site.id);
+    if (error) { alert('No se pudo guardar: ' + error.message); return; }
+    onSiteChanged(keep);
+  };
   const sorted = [...devices].sort((a, b) =>
     Number(isOnMap(b)) - Number(isOnMap(a)) || (a.device_type || '').localeCompare(b.device_type || '') || a.name.localeCompare(b.name));
 
@@ -868,6 +880,15 @@ function DiscoveredPanel({ devices, services, onChanged }: {
       <div className="px-4 py-2.5 border-b border-slate-100 text-xs text-slate-500">
         Lo que ve el router (LLDP/CDP). En el mapa aparece solo la infraestructura (routers, switches, APs) y lo que marques
         para mostrar. Si un equipo es un servicio del catálogo, vinculalo: el nodo pasa a ser el del servicio y toma su MAC.
+        {site && (
+          <label className="mt-2 flex items-center gap-2 text-slate-700 cursor-pointer w-fit">
+            <input type="checkbox" checked={!!site.keep_lan_hosts} onChange={toggleKeepLan} />
+            <span>
+              Guardar también los equipos de la LAN de <b>{site.name}</b> (PCs, servers, NAS, teléfonos: IP, MAC, puerto y última vez visto)
+              <span className="text-slate-400"> · se suman con cada reporte del router y no se borran; apagado, el mapa usa solo el último reporte</span>
+            </span>
+          </label>
+        )}
       </div>
       <div className="max-h-72 overflow-auto">
         <table className="w-full text-xs">
@@ -890,7 +911,10 @@ function DiscoveredPanel({ devices, services, onChanged }: {
                     {d.model && <div className="text-slate-400">{d.model}</div>}
                   </td>
                   <td className="px-3 py-2 text-slate-600">{DEVICE_TYPE_LABEL[d.device_type] ?? d.device_type}</td>
-                  <td className="px-3 py-2 font-mono text-[11px] text-slate-600">{d.ip_address || '—'}<br />{d.mac_address}</td>
+                  <td className="px-3 py-2 font-mono text-[11px] text-slate-600">
+                    {d.ip_address || '—'}{d.raw_data?.lan_port ? <span className="text-slate-400"> · {d.raw_data.lan_port}</span> : null}<br />{d.mac_address}
+                    {d.last_seen && <div className="font-sans text-slate-400">visto {relativeEs(d.last_seen)}</div>}
+                  </td>
                   <td className="px-3 py-2">
                     <select value={d.map_visibility} onChange={e => setVisibility(d, e.target.value as DiscoveredDevice['map_visibility'])}
                       className="border border-slate-200 rounded px-1.5 py-1 bg-white">
