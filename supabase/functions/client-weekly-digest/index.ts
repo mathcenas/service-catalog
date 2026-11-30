@@ -246,14 +246,21 @@ Deno.serve(async (req: Request) => {
     }).join('');
 
     // ── Disk SMART ─────────────────────────────────────────────
+    // Al cliente no le sirve la lista de todos los discos: si están todos bien, una línea de OK;
+    // si alguno no, solo esos.
+    let disksTotal = 0;
+    const diskServers = new Set<string>();
     const diskRows = Object.values(healthMap).flatMap((h: any) => {
       const disks: any[] = Array.isArray(h.payload?.disk_smart) ? h.payload.disk_smart : [];
-      return disks.map((d: any) => {
+      return disks.flatMap((d: any) => {
         // El estado lo calcula el script (ok / warning / error). smart_health es el texto
         // del sistema ("Healthy", "PASSED"…) y no sirve para decidir el color.
         const diskStatus = ["ok", "warning", "error"].includes(d.status)
           ? d.status
           : /^(healthy|passed|ok)$/i.test(String(d.smart_health ?? "")) ? "ok" : "warning";
+        disksTotal++;
+        diskServers.add(h.service_id);
+        if (diskStatus === "ok") return [];
         const details = [
           d.smart_health ? `SMART ${d.smart_health}` : null,
           d.temp_c        != null ? `${d.temp_c}°C` : null,
@@ -268,6 +275,9 @@ Deno.serve(async (req: Request) => {
         </tr>`;
       });
     }).join('');
+    const diskSection = !disksTotal ? '' : diskRows
+      ? section('Discos que requieren atención', '💾', tableWrap(diskRows, ['Servidor', 'Disco', 'Estado', 'Detalles']))
+      : section('Estado de Discos', '💾', `<p style="margin:4px 0;font-size:12px;color:#059669;font-weight:600;">✓ Todos los discos en buen estado <span style="color:${B.textMid};font-weight:400;">(${disksTotal} ${disksTotal === 1 ? 'disco' : 'discos'} en ${diskServers.size} ${diskServers.size === 1 ? 'servidor' : 'servidores'})</span></p>`);
 
     // ── Renewals ───────────────────────────────────────────────
     const renewalCycles = new Set(['Annually', 'Biennially', 'Semi-Annually', 'One-Time']);
@@ -335,7 +345,7 @@ Deno.serve(async (req: Request) => {
         ${section(bLabel, '📦',
           bRows ? tableWrap(bRows, ['Servicio', 'Resultado', 'Último backup']) : emptyNote(bEmpty)
         )}
-        ${!isDaily && diskRows   ? section('Estado de Discos (SMART)', '💾', tableWrap(diskRows,   ['Servidor', 'Disco', 'Estado', 'Detalles'])) : ''}
+        ${!isDaily ? diskSection : ''}
         ${!isDaily && healthRows ? section('Salud del Sistema',        '🖥️', tableWrap(healthRows, ['Servicio', 'Estado', 'Detalles'])) : ''}
         ${!isDaily && renewalRows ? section('Próximas Renovaciones', '📅', tableWrap(renewalRows, ['Servicio', 'Fecha'])) : ''}
         ${!isDaily && renewedRows ? section('Licencias renovadas', '✅', tableWrap(renewedRows, ['Licencia', 'Renovación', 'Vigencia'])) : ''}
