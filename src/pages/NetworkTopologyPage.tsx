@@ -578,8 +578,12 @@ export default function NetworkTopologyPage() {
     // se cuelgan del router con un enlace "LAN" (puede haber un switch en el medio que no se anuncia)
     // Máquinas virtuales: van unidas a su host (specifications.vm_host_id, se carga en la ficha), no al router
     const vmLinks: { a: string; b: string }[] = [];
+    const vmHostOf = (id: string) => String((services.find(s => s.id === id)?.specifications as Record<string, unknown> | null)?.vm_host_id ?? '');
     for (const svc of services) {
-      const hostId = String((svc.specifications as Record<string, unknown> | null)?.vm_host_id ?? '');
+      const hostId = vmHostOf(svc.id);
+      // Un host que figura como VM de su propia VM (dato mal cargado) dejaría a los dos sueltos del resto de la red:
+      // se ignora el vínculo del que es físico (MAC que no es de máquina virtual)
+      if (hostId && vmHostOf(hostId) === svc.id && !isVirtualMac((svc.mac_address || '').toUpperCase())) continue;
       if (hostId && hostId !== svc.id && nodeIds.has(svc.id) && nodeIds.has(hostId)) vmLinks.push({ a: hostId, b: svc.id });
     }
 
