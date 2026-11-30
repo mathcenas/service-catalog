@@ -1,6 +1,6 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "npm:@supabase/supabase-js@2";
-import { addTaskNoteInTracker, pushTaskToTracker, resolveDefaultProject, resolveTaskInTracker } from "../_shared/taskTracker.ts";
+import { addTaskNoteInTracker, pushTaskToTracker, reopenTaskInTracker, resolveDefaultProject, resolveTaskInTracker } from "../_shared/taskTracker.ts";
 
 // Cada hora (cron sync-alert-tickets-hourly): calcula las alertas del tablero "Para hoy"
 // (mismo criterio que src/components/Dashboard.tsx) y las sincroniza con Task Tracker:
@@ -9,6 +9,9 @@ import { addTaskNoteInTracker, pushTaskToTracker, resolveDefaultProject, resolve
 //                               agrega una nota a la tarea con la novedad
 //   - alerta que desapareció  → después de 2 chequeos seguidos sin ella, cierra la tarea con una nota
 //     (hay una sola tarea abierta por alerta: mientras siga el problema, días o semanas, se suman notas)
+//   - problema de equipo nuevo → queda 'pending' y se abre recién si sigue en el chequeo siguiente
+//     (un pico de CPU de un solo reporte no abre tarea)
+//   - alerta que vuelve dentro de las 24 h del cierre → se reabre esa tarea en vez de crear otra
 // Con eso cada tarea cerrada en Task Tracker es una confirmación de que el problema se resolvió.
 
 const DEFAULT_BACKUP_MAX_AGE_HOURS = 26;
@@ -21,6 +24,7 @@ const ROUTER_DEFAULT_INTERVAL_S = 8 * 3600;
 const routerEveryH = (p: any) => (Number(p?.report_interval_s) || ROUTER_DEFAULT_INTERVAL_S) / 3600;
 const NOTE_EVERY_HOURS = 24;     // aunque nada cambie, una nota por día con el estado actual
 const WORKED_AFTER_HOURS = 24;   // abierta más que esto: el cierre automático carga 1 h de trabajo
+const REOPEN_WITHIN_HOURS = 24;  // la misma alerta vuelve dentro de este plazo del cierre: se reabre la tarea
 // Problemas pasajeros que solos no justifican un ticket (un pico de CPU o RAM)
 const TRANSIENT_ISSUE = /^(CPU alta|RAM alta|Load alto)/i;
 const FREQUENCY_LABEL: Record<number, string> = { 26: "diario", 74: "días hábiles", 194: "semanal", 770: "mensual" };
@@ -188,13 +192,53 @@ Deno.serve(async (req) => {
 
   const { data: openRows } = await supabase.from("alert_tickets").select("*").eq("status", "open");
   const open = new Map((openRows ?? []).map((r: any) => [r.alert_key, r]));
-  const result = { alerts: alerts.length, opened: 0, still_open: 0, notes: 0, resolved: 0, waiting_to_resolve: 0, errors: [] as string[] };
+  const { data: pendingRows } = await supabase.from("alert_tickets").select("*").eq("status", "pending");
+  const pending = new Map((pendingRows ?? []).map((r: any) => [r.alert_key, r]));
+  const result = { alerts: alerts.length, opened: 0, reopened: 0, pending: 0, still_open: 0, notes: 0, resolved: 0, waiting_to_resolve: 0, errors: [] as string[] };
 
   // Alertas activas: abrir o refrescar
   for (const a of alerts) {
     const row = open.get(a.key);
     if (!row) {
+      // Problema de equipo visto por primera vez: esperar al chequeo siguiente antes de abrir tarea
+      const pend = pending.get(a.key);
+      if (a.kind === "health" && !pend) {
+        const { error: pErr } = await supabase.from("alert_tickets").insert({
+          alert_key: a.key, kind: a.kind, user_id: a.userId, client_id: a.clientId, service_id: a.serviceId,
+          title: a.title, detail: a.detail, status: "pending", opened_at: now, last_seen_at: now,
+          last_note_at: now, last_note_sig: issueSig(a.issues ?? [a.detail]),
+        });
+        if (pErr) result.errors.push(`${a.key} pendiente: ${pErr.message}`); else result.pending++;
+        continue;
+      }
+      // Volvió poco después del cierre: reabrir esa tarea con una nota
+      const { data: recent } = await supabase.from("alert_tickets").select("*")
+        .eq("alert_key", a.key).eq("status", "resolved").is("merged_into", null)
+        .gte("resolved_at", new Date(Date.now() - REOPEN_WITHIN_HOURS * 3_600_000).toISOString())
+        .order("resolved_at", { ascending: false }).limit(1).maybeSingle();
+      if (recent?.tt_task_id && TT_API_KEY && TT_BASE) {
+        const agoH = Math.max(1, Math.round(hoursSince(recent.resolved_at)));
+        const r = await reopenTaskInTracker(recent.tt_task_id, `Volvió a aparecer (se había cerrado hace ${agoH} h):\n${a.detail}`, TT_API_KEY, TT_BASE);
+        if (r.ok) {
+          await supabase.from("alert_tickets").update({
+            status: "open", resolved_at: null, resolve_note: null, clear_count: 0, last_seen_at: now,
+            detail: a.detail, title: a.title, last_note_at: now, last_note_sig: issueSig(a.issues ?? [a.detail]), tt_error: null,
+          }).eq("id", recent.id);
+          if (pend) await supabase.from("alert_tickets").delete().eq("id", pend.id);
+          result.reopened++;
+          continue;
+        }
+        result.errors.push(`${a.key} reabrir: ${r.error}`);   // si no se pudo reabrir, se abre una nueva
+      }
       const { taskId, error } = await openTask(a);
+      if (pend) {
+        // Confirmado en el segundo chequeo: el pendiente pasa a abierto (desde la primera vez que se vio)
+        const { error: upErr } = await supabase.from("alert_tickets").update({
+          status: "open", tt_task_id: taskId, tt_error: error, last_seen_at: now, detail: a.detail, title: a.title,
+        }).eq("id", pend.id);
+        if (upErr) result.errors.push(`${a.key}: ${upErr.message}`); else result.opened++;
+        continue;
+      }
       const { error: insErr } = await supabase.from("alert_tickets").insert({
         alert_key: a.key, kind: a.kind, user_id: a.userId, client_id: a.clientId, service_id: a.serviceId,
         title: a.title, detail: a.detail, tt_task_id: taskId, tt_error: error, opened_at: now, last_seen_at: now,
@@ -231,6 +275,11 @@ Deno.serve(async (req) => {
     }
     await supabase.from("alert_tickets").update(patch).eq("id", row.id);
     result.still_open++;
+  }
+
+  // Pendientes que no se confirmaron (el problema duró un solo reporte): se descartan
+  for (const row of pendingRows ?? []) {
+    if (!byKey.has(row.alert_key)) await supabase.from("alert_tickets").delete().eq("id", row.id);
   }
 
   // Alertas que ya no están: cerrar después de CLEAR_CHECKS_TO_RESOLVE chequeos seguidos
