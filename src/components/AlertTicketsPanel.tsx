@@ -66,7 +66,7 @@ export function AlertTicketsPanel({ clients }: { clients: Client[] }) {
   };
 
   const open = rows.filter(r => r.status === 'open');
-  const resolved = rows.filter(r => r.status === 'resolved');
+  const resolved = rows.filter(r => r.status === 'resolved' && !(r as { merged_into?: string | null }).merged_into);
   if (loading) return null;
 
   return (

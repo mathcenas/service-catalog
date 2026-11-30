@@ -163,3 +163,49 @@ export async function addTaskNoteInTracker(
     return { ok: false, error: String(err) };
   }
 }
+
+// Reabre una tarea de integración (POST /api/tasks/:id/reopen): la misma alerta volvió poco después
+// del cierre automático.
+export async function reopenTaskInTracker(
+  taskId: string,
+  note: string,
+  apiKey: string,
+  baseUrl: string,
+): Promise<{ ok: boolean; error?: string }> {
+  try {
+    const res = await fetch(`${baseUrl}/api/tasks/${encodeURIComponent(taskId)}/reopen`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "Authorization": `Bearer ${apiKey}` },
+      body: JSON.stringify({ note }),
+    });
+    if (res.ok) return { ok: true };
+    const text = await res.text().catch(() => "");
+    return { ok: false, error: `${res.status}: ${text.slice(0, 200)}` };
+  } catch (err) {
+    return { ok: false, error: String(err) };
+  }
+}
+
+// Unifica tareas de integración (POST /api/tasks/:id/merge): las "from" pasan como notas a :id y se
+// borran; "hours" se carga en :id si no tiene horas.
+export async function mergeTasksInTracker(
+  keepId: string,
+  fromIds: string[],
+  note: string,
+  hours: number | undefined,
+  apiKey: string,
+  baseUrl: string,
+): Promise<{ ok: boolean; merged?: number; error?: string }> {
+  try {
+    const res = await fetch(`${baseUrl}/api/tasks/${encodeURIComponent(keepId)}/merge`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "Authorization": `Bearer ${apiKey}` },
+      body: JSON.stringify({ from: fromIds, note, ...(hours ? { hours } : {}) }),
+    });
+    const text = await res.text().catch(() => "");
+    if (res.ok) { try { return { ok: true, merged: JSON.parse(text).merged }; } catch { return { ok: true }; } }
+    return { ok: false, error: `${res.status}: ${text.slice(0, 200)}` };
+  } catch (err) {
+    return { ok: false, error: String(err) };
+  }
+}
