@@ -69,8 +69,9 @@ Deno.serve(async (req: Request) => {
   // Group backups by service_id
   const backupsByService = new Map<string, any[]>();
   for (const b of allBackups as any[]) {
-    // El resumen diario de Veeam repite los trabajos que ya se listan (igual que en el portal)
-    if (/^(veeam\s*-\s*)?resumen diario\b/i.test(b.job_name || "")) continue;
+    // El resumen diario de Veeam repite los trabajos que ya se listan (igual que en el portal). Solo el de
+    // Veeam: el backup de Linux (backup.sh) también se llama "Resumen diario (1 job)" y es el backup en sí.
+    if (/^veeam\s*-\s*resumen diario\b/i.test(b.job_name || "")) continue;
     const arr = backupsByService.get(b.service_id) || [];
     arr.push(b);
     backupsByService.set(b.service_id, arr);
