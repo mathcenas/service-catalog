@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef } from 'react';
 import { supabase, Client, Service } from '../lib/supabase';
+import { MonitoringMonthPanel } from './MonitoringMonthPanel';
 import {
   Calendar, ChevronLeft, ChevronRight, Clock, Shield,
   CheckCircle2, Server, AlertCircle, GitCommit, Send, Eye, Loader2,
@@ -97,8 +98,8 @@ export function MonthlySummaryView({ clients, services }: Props) {
       supabase.from('support_hours')
         .select('hours')
         .eq('client_id', clientId)
-        .gte('date', from)
-        .lte('date', to),
+        .gte('work_date', from)
+        .lte('work_date', to),
 
       supabase.from('roadmap_items')
         .select('id')
@@ -112,16 +113,16 @@ export function MonthlySummaryView({ clients, services }: Props) {
             .select('service_id')
             .in('service_id', serviceIds)
             .eq('source', 'system-health')
-            .gte('created_at', from)
-            .lte('created_at', to + 'T23:59:59')
+            .gte('received_at', from)
+            .lte('received_at', to + 'T23:59:59')
         : Promise.resolve({ data: [] }),
 
       serviceIds.length > 0
         ? supabase.from('service_changes')
             .select('id')
             .in('service_id', serviceIds)
-            .gte('changed_at', from)
-            .lte('changed_at', to + 'T23:59:59')
+            .gte('change_date', from)
+            .lte('change_date', to + 'T23:59:59')
         : Promise.resolve({ data: [] }),
     ]);
 
@@ -130,7 +131,7 @@ export function MonthlySummaryView({ clients, services }: Props) {
     const backupSuccess = backupList.filter(r => r.status === 'success').length;
     const backupFailed  = backupList.filter(r => r.status === 'failed').length;
 
-    const hoursUsed = (hoursRows ?? []).reduce((sum, r) => sum + (r.hours ?? 0), 0);
+    const hoursUsed = (hoursRows ?? []).reduce((sum, r) => sum + Number(r.hours ?? 0), 0);
     const contractedHours = clientServices.reduce((sum, s) => {
       const h = (s as unknown as Record<string, unknown>).confirmed_hours_monthly;
       return sum + (typeof h === 'number' ? h : 0);
@@ -306,6 +307,8 @@ export function MonthlySummaryView({ clients, services }: Props) {
           <div className="text-sm text-gray-400 text-center py-8">Seleccioná un cliente.</div>
         )}
       </div>
+
+      {clientId && <MonitoringMonthPanel clients={clients} clientId={clientId} year={year} month={month} />}
 
       {/* Digest preview — what the client receives */}
       {clientId && (
