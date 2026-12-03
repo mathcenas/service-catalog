@@ -21,6 +21,7 @@ import { backupMaxAgeHours, jobMaxAgeHours, isRetiredJob } from '../lib/backupSc
 import { ReferencesSection } from '../components/share/ReferencesSection';
 import { appKind } from '../lib/appKinds';
 import { hardwareAlerts, type HardwareAlert } from '../lib/hardwareAlerts';
+import { DiskDiagram, hasDiskData } from '../components/share/DiskDiagram';
 
 type Props = { token: string };
 
@@ -536,7 +537,7 @@ function OverviewSection({ services, roadmap, changes, getTypeName, backups, upt
     .flatMap(h => {
       const svc = services.find(s => s.id === h.service_id);
       return hardwareAlerts(h.payload as Record<string, unknown>, svc?.business_name || svc?.name || 'un equipo')
-        .map(a => ({ ...a, key: `${h.service_id}-${a.key}`, reportedAt: h.received_at }));
+        .map(a => ({ ...a, key: `${h.service_id}-${a.key}`, reportedAt: h.received_at, serviceId: h.service_id, payload: h.payload as Record<string, unknown> }));
     })
     .sort((a, b) => (a.severity === b.severity ? 0 : a.severity === 'critical' ? -1 : 1));
 
@@ -1316,6 +1317,7 @@ function ServiceCatalog({ services, projects, getTypeName, getProjectName, expan
       heartbeats={heartbeats.filter(h => h.service_id === s.id)}
       backups={backups.filter(b => b.service_id === s.id)}
       latestHealth={systemHeartbeats.find(h => h.service_id === s.id && h.source !== 'db-check' && h.source !== 'backup-folder') ?? null}
+      diskHealth={systemHeartbeats.find(h => h.service_id === s.id && h.source === 'system-health') ?? null}
       latestDbCheck={latestDbCheck[s.id] ?? null}
       netHeartbeats={netHeartbeats}
       vpnChecks={vpnChecks}
@@ -1401,7 +1403,11 @@ function timeAgoEs(iso: string): string {
 
 // "Requiere tu atención": lo que el cliente tiene que decidir o comprar, explicado sin tecnicismos.
 // Se puede enlazar directo con /share/<token>#atencion.
-function AttentionPanel({ alerts }: { alerts: (HardwareAlert & { reportedAt: string })[] }) {
+function AttentionPanel({ alerts }: { alerts: (HardwareAlert & { reportedAt: string; serviceId?: string; payload?: Record<string, unknown> })[] }) {
+  // Avisos de discos (falla, espejo sin copia): el dibujo reemplaza el texto de "qué pasa" y "qué puede
+  // pasar". Uno por equipo, en su primer aviso de discos.
+  const isDiskAlert = (key: string) => /-(disk-(?!full)|smart-|raid-)/.test(key);
+  const drawnFor = new Set<string>();
   useEffect(() => {
     if (window.location.hash === '#atencion') document.getElementById('atencion')?.scrollIntoView({ block: 'start' });
   }, []);
@@ -1414,18 +1420,23 @@ function AttentionPanel({ alerts }: { alerts: (HardwareAlert & { reportedAt: str
       <div className="space-y-3">
         {alerts.map(a => {
           const crit = a.severity === 'critical';
+          const draw = !!a.payload && !!a.serviceId && isDiskAlert(a.key) && hasDiskData(a.payload) && !drawnFor.has(a.serviceId);
+          if (draw) drawnFor.add(a.serviceId!);
           return (
             <article key={a.key} className={`rounded-xl border p-4 sm:p-5 ${crit ? 'border-red-200 bg-red-50 dark:border-red-500/30 dark:bg-red-500/10' : 'border-amber-200 bg-amber-50 dark:border-amber-500/30 dark:bg-amber-500/10'}`}>
               <h3 className="text-base font-semibold text-gray-900 dark:text-white text-balance">{a.title}</h3>
+              {draw && <div className="mt-3"><DiskDiagram payload={a.payload!} compact /></div>}
               <dl className="mt-3 grid gap-3 text-sm">
-                <div>
-                  <dt className="text-[11px] font-semibold uppercase tracking-wide text-gray-500 dark:text-gray-400">Qué pasa</dt>
-                  <dd className="mt-0.5 text-gray-700 dark:text-gray-200">{a.what}</dd>
-                </div>
-                <div>
-                  <dt className="text-[11px] font-semibold uppercase tracking-wide text-gray-500 dark:text-gray-400">Qué puede pasar</dt>
-                  <dd className="mt-0.5 text-gray-700 dark:text-gray-200">{a.risk}</dd>
-                </div>
+                {!draw && (<>
+                  <div>
+                    <dt className="text-[11px] font-semibold uppercase tracking-wide text-gray-500 dark:text-gray-400">Qué pasa</dt>
+                    <dd className="mt-0.5 text-gray-700 dark:text-gray-200">{a.what}</dd>
+                  </div>
+                  <div>
+                    <dt className="text-[11px] font-semibold uppercase tracking-wide text-gray-500 dark:text-gray-400">Qué puede pasar</dt>
+                    <dd className="mt-0.5 text-gray-700 dark:text-gray-200">{a.risk}</dd>
+                  </div>
+                </>)}
                 <div>
                   <dt className="text-[11px] font-semibold uppercase tracking-wide text-gray-500 dark:text-gray-400">Qué recomendamos</dt>
                   <dd className="mt-0.5 font-medium text-gray-900 dark:text-white">{a.action}</dd>
@@ -1758,8 +1769,8 @@ function RouterSecuritySummary({ serviceId, net }: { serviceId: string; net: Ser
   );
 }
 
-function ServiceCard({ service, typeName, projectName, expanded, onToggle, heartbeats, backups, latestHealth, latestDbCheck, netHeartbeats, vpnChecks, showCosts }: {
-  service: Service; typeName: string; projectName: string | null; expanded: boolean; onToggle: () => void; heartbeats: ServiceHeartbeat[]; backups: ServiceBackup[]; latestHealth: ServiceHeartbeat | null; latestDbCheck: ServiceHeartbeat | null; netHeartbeats: ServiceHeartbeat[]; vpnChecks: VpnCheck[]; showCosts: boolean;
+function ServiceCard({ service, typeName, projectName, expanded, onToggle, heartbeats, backups, latestHealth, diskHealth, latestDbCheck, netHeartbeats, vpnChecks, showCosts }: {
+  service: Service; typeName: string; projectName: string | null; expanded: boolean; onToggle: () => void; heartbeats: ServiceHeartbeat[]; backups: ServiceBackup[]; latestHealth: ServiceHeartbeat | null; diskHealth?: ServiceHeartbeat | null; latestDbCheck: ServiceHeartbeat | null; netHeartbeats: ServiceHeartbeat[]; vpnChecks: VpnCheck[]; showCosts: boolean;
 }) {
   const title = service.business_name || service.name;
   const desc = service.business_description || service.description;
@@ -1888,12 +1899,12 @@ function ServiceCard({ service, typeName, projectName, expanded, onToggle, heart
         </button>
       </div>
 
-      {expanded && <TechnicalDetails service={service} heartbeats={heartbeats} backups={backups} latestDbCheck={latestDbCheck} showCosts={showCosts} />}
+      {expanded && <TechnicalDetails service={service} heartbeats={heartbeats} backups={backups} latestDbCheck={latestDbCheck} showCosts={showCosts} diskHealth={diskHealth ?? null} />}
     </div>
   );
 }
 
-function TechnicalDetails({ service, heartbeats, backups, latestDbCheck, showCosts }: { service: Service; heartbeats: ServiceHeartbeat[]; backups: ServiceBackup[]; latestDbCheck: ServiceHeartbeat | null; showCosts: boolean }) {
+function TechnicalDetails({ service, heartbeats, backups, latestDbCheck, showCosts, diskHealth = null }: { service: Service; heartbeats: ServiceHeartbeat[]; backups: ServiceBackup[]; latestDbCheck: ServiceHeartbeat | null; showCosts: boolean; diskHealth?: ServiceHeartbeat | null }) {
   const specs = service.specifications || {};
   const hasSpecs = !!(specs.cpu || specs.ram || specs.storage || specs.bandwidth);
 
@@ -1977,6 +1988,11 @@ function TechnicalDetails({ service, heartbeats, backups, latestDbCheck, showCos
 
       {latestDbCheck && <DbCheckStatus hb={latestDbCheck} />}
 
+      {diskHealth?.payload && hasDiskData(diskHealth.payload as Record<string, unknown>) && (
+        <div className="pt-2 border-t border-gray-200 dark:border-gray-700">
+          <DiskDiagram payload={diskHealth.payload as Record<string, unknown>} />
+        </div>
+      )}
       {backups.length > 0 && <BackupHistory backups={backups} />}
 
       {heartbeats.length > 0 && <SpeedChart heartbeats={heartbeats} />}

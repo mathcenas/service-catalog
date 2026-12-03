@@ -21,7 +21,7 @@ const clean = (s: unknown) => String(s ?? '').trim();
 // "Servidor de Backup: un disco está fallando" (sin nombre: "Un disco está fallando")
 const titled = (device: string, text: string) => device ? `${device}: ${text}` : text.charAt(0).toUpperCase() + text.slice(1);
 // Windows informa la capacidad en GiB: "1863 GB" es un disco de 2 TB en la caja
-const marketSize = (cap?: string) => {
+export const marketSize = (cap?: string) => {
   const gb = Number(String(cap ?? '').replace(/[^\d.]/g, ''));
   if (!gb) return clean(cap);
   const real = gb * 1.0737;
