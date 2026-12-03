@@ -18,7 +18,7 @@ param(
 . "$PSScriptRoot\config.ps1"
 [System.Net.WebRequest]::DefaultWebProxy = New-Object System.Net.WebProxy
 
-$SCRIPT_VERSION = "1.2.3"
+$SCRIPT_VERSION = "1.2.4"
 
 try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}
 $OutputEncoding = [System.Text.Encoding]::UTF8
@@ -73,14 +73,15 @@ function Split-CobianBlocks([string]$text) {
 }
 
 function Send-BackupReport($status, $jobName, $tasks, $totalBytes, $totalSeconds, $backedUpAt) {
-    $detailsJson = $tasks | ForEach-Object {
+    # -AsArray no existe en Windows PowerShell 5.1: el detalle por destino llegaba vacío
+    $detailsJson = ConvertTo-Json -Compress -Depth 3 -InputObject @($tasks | ForEach-Object {
         @{
             job    = $_.job
             status = $_.status
             size   = [math]::Round($_.sizeBytes / 1GB, 2)
             dur    = [math]::Round($_.durationSeconds / 60, 1)
         }
-    } | ConvertTo-Json -Compress -Depth 3 -AsArray
+    })
 
     $body = @{
         service_id       = $SMB_SERVICE_ID
@@ -268,7 +269,8 @@ for ($i = $Days; $i -ge 1; $i--) {
     $totalSeconds = ($taskRows | Measure-Object -Property durationSeconds -Sum).Sum
     $backedUpAt   = ($toReport | Sort-Object BackedUpAt | Select-Object -Last 1).BackedUpAt
     $jobCount     = $taskRows.Count
-    $jobLabel     = "Cobian Reflector — Resumen diario ($jobCount destino$(if ($jobCount -ne 1) {'s'}))"
+    # Nombre fijo: con la cantidad de destinos en el nombre, cada alta o baja de un destino creaba un job nuevo
+    $jobLabel     = "Cobian Reflector — Resumen diario"
 
     Send-BackupReport $globalStatus $jobLabel $taskRows $totalBytes $totalSeconds $backedUpAt
     $totalReported++
