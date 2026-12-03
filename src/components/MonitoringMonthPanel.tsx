@@ -6,11 +6,11 @@ import { supabase, Client } from '../lib/supabase';
 // ya unificados. Arriba todos los clientes ordenados por incidentes; abajo el detalle del elegido.
 
 type Ticket = {
-  id: string; client_id: string | null; kind: 'backup' | 'health' | 'signal' | 'ops'; title: string;
+  id: string; client_id: string | null; kind: 'backup' | 'health' | 'signal' | 'ops' | 'power'; title: string;
   status: 'open' | 'resolved'; opened_at: string; resolved_at: string | null;
 };
 
-const KIND: Record<Ticket['kind'], string> = { backup: 'Backups', health: 'Equipos', signal: 'Dejó de reportar', ops: 'Servicio caído' };
+const KIND: Record<Ticket['kind'], string> = { backup: 'Backups', health: 'Equipos', signal: 'Dejó de reportar', ops: 'Servicio caído', power: 'Corte de energía' };
 const hoursOf = (t: Ticket, until: number) => Math.max(0, ((t.resolved_at ? new Date(t.resolved_at).getTime() : until) - new Date(t.opened_at).getTime()) / 3_600_000);
 const fmtDur = (h: number) => h < 1 ? '< 1 h' : h < 48 ? `${Math.round(h)} h` : `${Math.round(h / 24)} días`;
 const fmtDate = (iso: string) => new Date(iso).toLocaleDateString('es-UY', { day: '2-digit', month: '2-digit' });

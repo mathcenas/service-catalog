@@ -12,7 +12,7 @@
 # Version: 1.6.0
 # =============================================================
 
-SCRIPT_VERSION="1.13.2"
+SCRIPT_VERSION="1.14.0"
 
 # ---------- Verificación de dependencias ----------
 if ! command -v jq >/dev/null 2>&1; then
@@ -156,6 +156,8 @@ fi
 
 # ---------- Uptime ----------
 UPTIME_SECS=$(awk -F. '{print $1}' /proc/uptime)
+# Hora exacta de arranque (UTC): el portal la cruza entre equipos del mismo sitio para detectar cortes de energía
+BOOT_TIME=$(date -u -d "@$(( $(date +%s) - UPTIME_SECS ))" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo "")
 UPTIME_DAYS=$(( UPTIME_SECS / 86400 ))
 UPTIME_HRS=$(( (UPTIME_SECS % 86400) / 3600 ))
 if [ "$UPTIME_DAYS" -gt 0 ]; then
@@ -612,6 +614,7 @@ PAYLOAD=$(jq -n \
   --argjson disk_pct "$DISK_PCT" \
   --argjson disk_free_gb "$DISK_FREE_GB" \
   --arg uptime_str "$UPTIME_STR" \
+  --arg boot_time "$BOOT_TIME" \
   --argjson uptime_secs "$UPTIME_SECS" \
   --arg issues "$ISSUES" \
   --argjson os_updates "$OS_UPDATES_JSON" \
@@ -644,6 +647,7 @@ PAYLOAD=$(jq -n \
       disk_free_gb: $disk_free_gb,
       uptime_str: $uptime_str,
       uptime_seconds: $uptime_secs,
+      boot_time: (if $boot_time == "" then null else $boot_time end),
       issues: $issues,
       os_updates: $os_updates,
       smb_session_count: $smb_count,
