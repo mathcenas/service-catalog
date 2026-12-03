@@ -16,6 +16,12 @@ import { addTaskNoteInTracker, pushTaskToTracker, reopenTaskInTracker, resolveDe
 
 const DEFAULT_BACKUP_MAX_AGE_HOURS = 26;
 const SIGNAL_HOURS = 6;          // sin heartbeat: más tolerante que el tablero (2 h) para no abrir tickets por un corte corto
+const CRITICAL_SIGNAL_HOURS = 1; // servicio crítico (services.critical: facturación, dominio, base de datos): avisa a la hora
+// Corte de energía: 2+ equipos del mismo sitio que arrancaron con menos de POWER_CLUSTER_MIN de diferencia
+// en las últimas POWER_WINDOW_H horas. El ticket sigue abierto mientras algún equipo no haya vuelto.
+const POWER_CLUSTER_MIN = 20;
+const POWER_WINDOW_H = 12;
+const POWER_SILENT_MIN = 75;     // un equipo que reporta cada hora y no aparece hace más que esto: "no volvió"
 const CLEAR_CHECKS_TO_RESOLVE = 2;
 const HEALTH_HOURS = 3;          // reporte de system-health más viejo que esto no cuenta (lo cubre "dejó de reportar")
 // Los MikroTik (mk-network-report) reportan cada 1 a 8 h según su scheduler (lo mandan en
@@ -29,7 +35,7 @@ const REOPEN_WITHIN_HOURS = 24;  // la misma alerta vuelve dentro de este plazo 
 const TRANSIENT_ISSUE = /^(CPU alta|RAM alta|Load alto)/i;
 const FREQUENCY_LABEL: Record<number, string> = { 26: "diario", 74: "días hábiles", 194: "semanal", 770: "mensual" };
 
-type Kind = "backup" | "signal" | "ops" | "health";
+type Kind = "backup" | "signal" | "ops" | "health" | "power";
 type Alert = {
   key: string; kind: Kind; userId: string; clientId: string | null; serviceId: string;
   title: string; detail: string; priority: "low" | "medium" | "high";
@@ -58,7 +64,7 @@ async function currentAlerts(): Promise<Alert[]> {
   healthUnknown.clear();
   const { data: services } = await supabase
     .from("services")
-    .select("id, name, business_name, client_id, user_id, status, operational_status, telemetry_enabled, last_backup_at, backup_max_age_hours")
+    .select("id, name, business_name, client_id, user_id, status, operational_status, telemetry_enabled, last_backup_at, backup_max_age_hours, site_id, critical, specifications")
     .eq("status", "Active");
   const active = (services ?? []) as any[];
   if (!active.length) return [];
@@ -121,7 +127,8 @@ async function currentAlerts(): Promise<Alert[]> {
     for (const s of monitored) {
       const lastAt = lastBeat[s.id];
       if (!lastAt) continue; // nunca reportó: es configuración pendiente, no un incidente
-      if (hoursSince(lastAt) < Math.max(SIGNAL_HOURS, (lastBeatEveryH[s.id] ?? 0) * 1.5)) continue;
+      const signalH = s.critical ? CRITICAL_SIGNAL_HOURS : SIGNAL_HOURS;
+      if (hoursSince(lastAt) < Math.max(signalH, (lastBeatEveryH[s.id] ?? 0) * 1.5)) continue;
       const last = { received_at: lastAt };
       const h = Math.round(hoursSince(last.received_at));
       alerts.push({ ...base(s), key: `signal:${s.id}`, kind: "signal", priority: h > 24 ? "high" : "medium",
@@ -149,6 +156,9 @@ async function currentAlerts(): Promise<Alert[]> {
     }
   }
 
+  // Corte de energía por sitio
+  alerts.push(...await powerAlerts(monitored, lastBeat, lastHealth, lastBeatEveryH));
+
   // Servicio caído o degradado
   for (const s of active.filter(s => s.operational_status === "Down" || s.operational_status === "Degraded")) {
     const down = s.operational_status === "Down";
@@ -157,6 +167,80 @@ async function currentAlerts(): Promise<Alert[]> {
       detail: `Estado operativo: ${s.operational_status}.` });
   }
   return alerts;
+}
+
+// Hora de arranque de un equipo según su último reporte: boot_time (scripts nuevos), o hora del reporte menos
+// uptime_seconds; en los MikroTik, el uptime ("1w2d15:49:24", "00:35:49") del reporte de red.
+function bootTimeOf(h: any): number | null {
+  const p = h?.payload ?? {};
+  if (typeof p.boot_time === "string" && !isNaN(Date.parse(p.boot_time))) return Date.parse(p.boot_time);
+  const at = Date.parse(h?.received_at ?? "");
+  if (isNaN(at)) return null;
+  if (typeof p.uptime_seconds === "number") return at - p.uptime_seconds * 1000;
+  if (typeof p.uptime === "string") {
+    const m = p.uptime.match(/^(?:(\d+)w)?(?:(\d+)d)?(\d+):(\d+):(\d+)$/);
+    if (m) return at - (((+(m[1] ?? 0) * 7 + +(m[2] ?? 0)) * 24 + +m[3]) * 3600 + +m[4] * 60 + +m[5]) * 1000;
+  }
+  return null;
+}
+
+async function powerAlerts(monitored: any[], lastBeat: Record<string, string | null>, lastHealth: Record<string, any>, everyH: Record<string, number>): Promise<Alert[]> {
+  const out: Alert[] = [];
+  const bySite = new Map<string, any[]>();
+  for (const s of monitored) if (s.site_id) bySite.set(s.site_id, [...(bySite.get(s.site_id) ?? []), s]);
+  const name = (s: any) => s.business_name || s.name;
+  const since = Date.now() - POWER_WINDOW_H * 3_600_000;
+  for (const [siteId, list] of bySite) {
+    if (list.length < 2) continue;
+    const boots = list.map(s => ({ s, t: bootTimeOf(lastHealth[s.id]) }))
+      .filter((b): b is { s: any; t: number } => b.t !== null && b.t >= since).sort((a, b) => a.t - b.t);
+    // El grupo más reciente de arranques con menos de POWER_CLUSTER_MIN entre uno y el siguiente
+    let cluster: { s: any; t: number }[] = [];
+    for (const b of boots) {
+      if (cluster.length && b.t - cluster[cluster.length - 1].t > POWER_CLUSTER_MIN * 60_000) cluster = [];
+      cluster.push(b);
+    }
+    // Solo equipos físicos distintos: una VM que arranca con su host no es otro equipo
+    const ids = new Set(cluster.map(c => c.s.id));
+    const physical = cluster.filter(c => !ids.has(String(c.s.specifications?.vm_host_id ?? "")));
+    if (physical.length < 2) continue;
+    const eventT = cluster[0].t;
+    // Reinicios pedidos (1074) sin ningún apagado de golpe (41) cerca: mantenimiento, no un corte
+    const evs = cluster.flatMap(c => ((lastHealth[c.s.id]?.payload?.power_events ?? []) as any[])
+      .filter(e => Math.abs(Date.parse(e?.at) - c.t) < 30 * 60_000));
+    if (evs.some(e => e.kind === "requested") && !evs.some(e => e.kind === "unexpected")) continue;
+    // Sin reportar más de lo normal para ese equipo (los routers reportan cada 1 a 8 h)
+    const silent = (s: any) => !lastBeat[s.id] ||
+      (Date.now() - Date.parse(lastBeat[s.id]!)) > Math.max(POWER_SILENT_MIN * 60_000, (everyH[s.id] ?? 0) * 1.5 * 3_600_000);
+    const notBack = list.filter(s => silent(s));
+    // El ticket se cierra solo: 6 h después del corte si todos volvieron
+    if (Date.now() - eventT > 6 * 3_600_000 && !notBack.length) continue;
+    const { data: site } = await supabase.from("sites").select("name").eq("id", siteId).maybeSingle();
+    const siteName = site?.name ?? "sitio";
+    const lines = list.map(s => {
+      const r = cluster.find(c => c.s.id === s.id);
+      const state = silent(s) ? `no reporta desde ${lastBeat[s.id] ? fmtUY(lastBeat[s.id]!) : "—"}` : "funcionando";
+      return `• ${name(s)}: ${r ? `arrancó ${fmtUY(new Date(r.t).toISOString())}` : "no se reinició"} · ${state}`;
+    });
+    // Horas exactas de los cortes según el registro de Windows del equipo que más eventos tenga
+    const withEvents = list.map(s => (lastHealth[s.id]?.payload?.power_events ?? []) as any[])
+      .map(ev => ev.filter(e => Date.parse(e?.at) >= eventT - 6 * 3_600_000)).sort((a, b) => b.length - a.length)[0] ?? [];
+    const evLines = withEvents.filter(e => e.kind === "unexpected_prev" || e.kind === "unexpected" || e.kind === "requested")
+      .sort((a, b) => Date.parse(a.at) - Date.parse(b.at))
+      .map(e => e.kind === "unexpected_prev" ? `apagado de golpe (${e.detail ?? "hora en el registro"})`
+        : e.kind === "unexpected" ? `volvió a arrancar ${fmtUY(e.at)}` : `apagado/reinicio pedido ${fmtUY(e.at)}${e.detail ? ` (${e.detail})` : ""}`);
+    const anchor = list.find(s => /router|mikrotik/i.test(`${s.name} ${s.business_name ?? ""}`)) ?? cluster[0].s;
+    out.push({
+      userId: anchor.user_id, clientId: anchor.client_id ?? null, serviceId: anchor.id,
+      key: `power:${siteId}:${new Date(eventT - 3 * 3_600_000).toISOString().slice(0, 10)}`, kind: "power",
+      priority: notBack.length ? "high" : "medium",
+      title: `Corte de energía — ${siteName}${notBack.length ? ` (${notBack.length} sin volver)` : ""}`,
+      detail: `${cluster.length} equipos de ${siteName} arrancaron juntos el ${fmtUY(new Date(eventT).toISOString())}: probable corte de energía.\n` +
+        lines.join("\n") + (evLines.length ? `\nRegistro de Windows: ${evLines.join(" · ")}` : ""),
+      issues: notBack.map(s => `${name(s)} sin volver`),
+    });
+  }
+  return out;
 }
 
 async function openTask(a: Alert): Promise<{ taskId: string | null; error: string | null }> {

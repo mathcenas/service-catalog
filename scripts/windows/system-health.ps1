@@ -11,7 +11,7 @@
 . "$PSScriptRoot\config.ps1"
 [System.Net.WebRequest]::DefaultWebProxy = New-Object System.Net.WebProxy
 
-$SCRIPT_VERSION = "1.16.2"
+$SCRIPT_VERSION = "1.17.0"
 
 try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}
 $OutputEncoding = [System.Text.Encoding]::UTF8
@@ -250,6 +250,10 @@ try {
 # Funciona con Windows en inglés y en español. $CHECK_DYNAMIC_RAID = $false en config.ps1 para omitirlo.
 $CHECK_DYNAMIC_RAID = if (Get-Variable 'CHECK_DYNAMIC_RAID' -ErrorAction SilentlyContinue) { $CHECK_DYNAMIC_RAID } else { $true }
 $dynamicRaidRaw = @()
+# Recién arrancado (menos de 3 h): un espejo que todavía no muestra "Correcto" suele estar verificándose
+# después de un apagado de golpe. Ese estado no es una falla.
+$recentBoot = $false
+try { $recentBoot = ((Get-Date) - (Get-CimInstance Win32_OperatingSystem -ErrorAction Stop).LastBootUpTime).TotalHours -lt 3 } catch {}
 if ($CHECK_DYNAMIC_RAID) {
     try {
         $dpScript = Join-Path $env:TEMP "sc-diskpart-list.txt"
@@ -272,7 +276,9 @@ if ($CHECK_DYNAMIC_RAID) {
             $vStatus = if ($rest -match $badRx) { $Matches[1] } elseif ($rest -match $okRx) { $Matches[1] } else { 'desconocido' }
             $isOk  = $rest -match $okRx -and $rest -notmatch $badRx
             $isResync = $vStatus -match '(?i)Rebuild|Resynch|Regener|Resincron|Sincron'
-            $rStatus = if ($isOk) { 'ok' } elseif ($isResync) { 'warning' } else { 'error' }
+            $isUnknownAfterBoot = ($vStatus -eq 'desconocido') -and $recentBoot
+            $rStatus = if ($isOk) { 'ok' } elseif ($isResync -or $isUnknownAfterBoot) { 'warning' } else { 'error' }
+            if ($isUnknownAfterBoot) { $vStatus = 'verificando tras el reinicio' }
             if ($rStatus -ne 'ok' -and $hwStatus -eq 'success') { $hwStatus = 'warning' }
             if ($rStatus -eq 'error') { $hwStatus = 'failed' }
             $raidList += @{
@@ -282,6 +288,7 @@ if ($CHECK_DYNAMIC_RAID) {
                 health      = $vStatus
                 operational = $vStatus
                 status      = $rStatus
+                raw         = $l.Trim()   # la línea de diskpart tal cual (para reconocer estados nuevos)
             }
             $dynamicRaidRaw += $l.Trim()
         }
@@ -517,13 +524,33 @@ if ($CHECK_OS_UPDATES -ne $false) {
 }
 
 # ---------- Uptime / issues (mismo formato que system-health.sh) ----------
-$uptimeStr = $null; $uptimeSecs = $null
+$uptimeStr = $null; $uptimeSecs = $null; $bootTimeUtc = $null
 try {
     $boot       = (Get-CimInstance Win32_OperatingSystem -ErrorAction Stop).LastBootUpTime
     $up         = (Get-Date) - $boot
     $uptimeSecs = [int][math]::Floor($up.TotalSeconds)
     $uptimeStr  = if ($up.Days -gt 0) { "$($up.Days)d $($up.Hours)h" } else { "$($up.Hours)h" }
+    $bootTimeUtc = $boot.ToUniversalTime().ToString("yyyy-MM-dd'T'HH:mm:ss'Z'")
 } catch {}
+
+# ---------- Apagados y arranques (registro de Windows, últimos 7 días) ----------
+# Con la hora exacta de cada corte el portal arma la línea de tiempo de un incidente (corte de luz,
+# apagado a mano, cuelgue) sin entrar al equipo. 41 = se apagó de golpe · 6008 = el apagado anterior
+# fue inesperado (trae su hora) · 6005 = arranque · 6006 = apagado normal · 1074 = alguien o algo lo
+# apagó o reinició.
+$powerEvents = @()
+try {
+    $pEvs = Get-WinEvent -FilterHashtable @{ LogName = 'System'; Id = 41, 6008, 6005, 6006, 1074; StartTime = (Get-Date).AddDays(-7) } -MaxEvents 30 -ErrorAction Stop
+    foreach ($e in $pEvs) {
+        $kind = switch ($e.Id) { 41 { 'unexpected' } 6008 { 'unexpected_prev' } 6005 { 'boot' } 6006 { 'clean_shutdown' } 1074 { 'requested' } }
+        $detail = $null
+        try {
+            if ($e.Id -eq 6008) { $detail = (("$($e.Properties[1].Value) $($e.Properties[0].Value)") -replace '[\u200E\u200F]', '').Trim() }
+            if ($e.Id -eq 1074) { $detail = "$($e.Properties[4].Value) · $($e.Properties[6].Value) · $($e.Properties[0].Value)" }
+        } catch {}
+        $powerEvents += @{ id = $e.Id; kind = $kind; at = $e.TimeCreated.ToUniversalTime().ToString("yyyy-MM-dd'T'HH:mm:ss'Z'"); detail = $detail }
+    }
+} catch {}   # sin eventos en el período, Get-WinEvent tira error: queda la lista vacía
 
 $issueList = @()
 if     ($cpuUsage   -gt 80) { $issueList += "CPU alta ($cpuUsage%)" }
@@ -670,6 +697,8 @@ $hwData = @{
         disk_free_gb   = $diskFreeGB
         uptime_str     = $uptimeStr
         uptime_seconds = $uptimeSecs
+        boot_time      = $bootTimeUtc
+        power_events   = $powerEvents
         issues         = $issues
         vpn_checks     = $vpnChecks
         script_name    = 'system-health.ps1'

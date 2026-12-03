@@ -32,6 +32,7 @@ export function EditServiceModal({ service, clients, projects, onClose, onSucces
     cloud_backup_enabled: service.cloud_backup_enabled ?? false,
     cloud_backup_retention_days: service.cloud_backup_retention_days?.toString() || '',
     telemetry_enabled: service.telemetry_enabled ?? false,
+    critical: service.critical ?? false,
     backup_max_age_hours: service.backup_max_age_hours == null ? '' : String(service.backup_max_age_hours),
     business_name: service.business_name || '',
     business_description: service.business_description || '',
@@ -172,6 +173,7 @@ export function EditServiceModal({ service, clients, projects, onClose, onSucces
         cloud_backup_enabled: formData.cloud_backup_enabled,
         cloud_backup_retention_days: formData.cloud_backup_retention_days ? parseInt(formData.cloud_backup_retention_days) : null,
         telemetry_enabled: formData.telemetry_enabled,
+        critical: formData.critical,
         backup_max_age_hours: formData.backup_max_age_hours === '' ? null : parseInt(formData.backup_max_age_hours),
         provider: columnUpdates.provider,
         server_ip: columnUpdates.server_ip,
@@ -475,6 +477,12 @@ export function EditServiceModal({ service, clients, projects, onClose, onSucces
                   <span className="text-sm text-gray-700">Monitor in Telemetry</span>
                 </label>
                 <p className="text-xs text-gray-400 mt-1">Uncheck for domains, one-time payments, or services with no agent</p>
+                <label className="flex items-center gap-2 cursor-pointer mt-3">
+                  <input type="checkbox" checked={formData.critical} onChange={e => set('critical', e.target.checked)}
+                    className="w-4 h-4 rounded border-gray-300 text-red-600 focus:ring-red-500" />
+                  <span className="text-sm text-gray-700">Crítico para el cliente</span>
+                </label>
+                <p className="text-xs text-gray-400 mt-1">Facturación, dominio, base de datos: si deja de reportar, el aviso salta a la hora (no a las 6 h)</p>
               </div>
               <div>
                 <label className="block text-sm font-medium text-gray-700 mb-1.5">Expected Backup Frequency</label>
