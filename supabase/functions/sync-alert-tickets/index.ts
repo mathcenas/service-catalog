@@ -234,7 +234,9 @@ async function tailscaleAlerts(monitored: any[], lastHealth: Record<string, any>
         ? "Tailscale desconectado: pide iniciar sesión (se cerró la sesión del usuario o venció la clave)"
         : `Tailscale detenido (${ts.backend})`);
     }
-    const kdl = Number(ts?.self?.key_days_left);
+    // key_days_left viene vacío en el script de Windows: se calcula con key_expiry (Number(null) daba 0 = "vence hoy")
+    const kdl = ts?.self?.key_days_left != null ? Number(ts.self.key_days_left)
+      : ts?.self?.key_expiry ? (Date.parse(ts.self.key_expiry) - Date.now()) / 86_400_000 : NaN;
     if (ts?.backend === "Running" && ts?.self?.key_expiry && Number.isFinite(kdl) && kdl <= TS_KEY_WARN_DAYS) {
       issues.push(`La clave de Tailscale de ${ts.self.name ?? "este equipo"} vence en ${Math.max(0, Math.round(kdl))} días: desactivar el vencimiento en la consola`);
     }
