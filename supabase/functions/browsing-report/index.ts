@@ -32,12 +32,19 @@ Deno.serve(async (req: Request) => {
   if (!tk || tk.revoked) return json({ error: "Enlace inválido" }, 404);
   const client = (tk as any).clients?.company_name ?? null;
 
+  // Link al portal del cliente (el compartido, completo y vigente), para "ver tu infraestructura actual"
+  const { data: shares } = await supabase.from("client_share_tokens")
+    .select("token, service_ids, expires_at").eq("client_id", tk.client_id).order("created_at", { ascending: false });
+  const share = (shares ?? []).find((t: any) => (!t.expires_at || new Date(t.expires_at) > new Date()) && !(t.service_ids?.length))
+    ?? (shares ?? []).find((t: any) => !t.expires_at || new Date(t.expires_at) > new Date());
+  const share_path = share ? `/share/${share.token}` : null;
+
   const { data: services } = await supabase.from("services").select("id").eq("client_id", tk.client_id);
   const ids = (services ?? []).map((s: { id: string }) => s.id);
   const since = new Date(Date.now() - 8 * 86_400_000).toISOString();
   const days = Array.from({ length: 7 }, (_, i) => dayOf(new Date(Date.now() - (6 - i) * 86_400_000).toISOString()));
   const today = days[6];
-  if (!ids.length) return json({ client, label: tk.label, days, devices: [], beats: [] });
+  if (!ids.length) return json({ client, label: tk.label, share_path, days, devices: [], beats: [] });
 
   // Reportes de apps: hasta 288 por día y equipo; se leen por páginas (la API corta en 1000 filas)
   const appRows: any[] = [];
@@ -99,5 +106,5 @@ Deno.serve(async (req: Request) => {
     service_id: r.service_id, received_at: r.received_at, payload: { blocks: r.blocks.map(pick) },
   }));
 
-  return json({ client, label: tk.label, days, devices, beats });
+  return json({ client, label: tk.label, share_path, days, devices, beats });
 });

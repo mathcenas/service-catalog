@@ -29,7 +29,7 @@
 # Uso: rsnapshot-report.sh [intervalo]     (por defecto daily; también weekly, monthly…)
 #      RSNAP_DRY_RUN=1 rsnapshot-report.sh  → muestra lo que reportaría, sin mandar nada
 # =============================================================
-SCRIPT_VERSION="1.2.0"
+SCRIPT_VERSION="1.3.0"
 
 INTERVAL="${1:-daily}"
 CONF_DIR="${RSNAP_CONF_DIR:-/var/lib/openmediavault/rsnapshot.d}"
@@ -105,8 +105,29 @@ for conf in "${CONFS[@]}"; do
     fi
   fi
 
+  # Sin dato en el log (OMV lo genera con loglevel 2: rsnapshot no escribe "completed successfully", y el
+  # log se puede vaciar al reiniciar): el estado sale de la fecha del snapshot, que rsnapshot actualiza en
+  # cada copia. Al día (menos de 1,5 veces la frecuencia) = se copió; más viejo = no se está copiando.
+  if [[ -z "$run_at" && "$note" == "sin registro"* ]]; then
+    if [[ -d "$snap" ]]; then
+      mt="$(stat -c %Y "$snap" 2>/dev/null)"; run_at="$mt"
+      age_h=$(( ( $(date +%s) - ${mt:-0} ) / 3600 ))
+      if (( age_h * 2 <= EVERY_H * 3 )); then code=0; note=""
+      else code=1; note="el snapshot no se actualiza desde el $(date -d "@$mt" '+%d/%m %H:%M') (hace $age_h h)"; fi
+    else
+      code=1; note="no existe el snapshot $snap"
+    fi
+  fi
+
+  # Origen que no es un disco montado: en /srv cae en el disco del sistema y copia una carpeta vacía
+  src_dir="$(echo "$src" | sed 's#//*#/#g; s#/$##')"
+  if [[ "$src_dir" == /srv/* && "$(findmnt -n -o TARGET -T "$src_dir" 2>/dev/null)" == "/" ]]; then
+    (( code < 2 )) && code=2
+    note="${note:+$note; }el origen $src_dir no es un disco montado (el disco no está conectado: copia una carpeta vacía del sistema)"
+  fi
+
   if [[ -n "$RSNAP_DRY_RUN" ]]; then
-    echo "[dry-run] $job | código=$code ${note:+($note)} | snapshot=$snap"
+    echo "[dry-run] $job | código=$code ${note:+($note)} | snapshot=$snap | corrida=${run_at:+$(date -d "@$run_at" '+%F %R')}"
     continue
   fi
   [[ -n "$note" ]] && echo "[rsnapshot-report] $job: $note"
@@ -121,7 +142,8 @@ for job_file in "$RSYNC_DIR"/rsync-*; do
   # rsync --verbose --log-file="/var/log/rsync.log" --archive "/srv/origen/" "/srv/destino/Sync/" & wait $!
   line="$(grep -E '^[[:space:]]*rsync ' "$job_file" | head -1)"
   [[ -z "$line" ]] && continue
-  rlog="$(echo "$line" | sed -n 's/.*--log-file="\{0,1\}\([^" ]*\)"\{0,1\}.*/\1/p')"
+  # Si hay más de un --log-file (el de OMV y uno en "Opciones extra"), rsync usa el último
+  rlog="$(echo "$line" | grep -o -- '--log-file=[^ ]*' | tail -1 | sed 's/^--log-file=//; s/"//g')"
   mapfile -t paths < <(echo "$line" | grep -o '"[^"]*"' | tr -d '"' | grep '^/')
   (( ${#paths[@]} >= 2 )) || continue
   rsrc="${paths[-2]}"; rdst="${paths[-1]}"
@@ -131,7 +153,9 @@ for job_file in "$RSYNC_DIR"/rsync-*; do
     # Si varios trabajos comparten el log, se toma la última corrida que terminó (con su pid)
     last="$(grep -E 'sent [0-9,.]+ bytes|rsync error:' "$rlog" | tail -1)"
     run_at="$(line_epoch "$last")"
-    if [[ -z "$last" ]]; then note="el log $rlog no tiene ninguna corrida terminada"
+    # Log vacío (se borra al reiniciar el NAS): sin resultado se avisa, no se inventa un OK. Para que no
+    # pase, en el trabajo de Rsync de OMV agregar en "Opciones extra": --log-file=/var/lib/cenas/rsync-clon.log
+    if [[ -z "$last" ]]; then code=2; note="sin resultado: el log $rlog está vacío (¿se reinició el NAS?)"
     elif [[ "$last" == *"rsync error:"* ]]; then
       rc="$(echo "$last" | grep -o '(code [0-9]*)' | tr -dc 0-9)"
       # 23/24: algunos archivos no se copiaron (en uso, permisos o borrados durante la copia)
