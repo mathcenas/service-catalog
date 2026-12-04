@@ -7,6 +7,7 @@ const SharePage = lazy(() => import('./pages/SharePage').then(m => ({ default: m
 const AclReviewPage = lazy(() => import('./pages/AclReviewPage').then(m => ({ default: m.AclReviewPage })));
 const EmailAuditPage = lazy(() => import('./pages/EmailAuditPage').then(m => ({ default: m.EmailAuditPage })));
 const ContactPage = lazy(() => import('./pages/ContactPage').then(m => ({ default: m.ContactPage })));
+const BrowsingReportPage = lazy(() => import('./pages/BrowsingReportPage').then(m => ({ default: m.BrowsingReportPage })));
 const PreferencesPage = lazy(() => import('./pages/PreferencesPage').then(m => ({ default: m.PreferencesPage })));
 
 function AppContent() {
@@ -16,6 +17,7 @@ function AppContent() {
   const shareMatch      = path.match(/^\/share\/([a-z0-9-]+)$/i);
   const aclReviewMatch  = path.match(/^\/acl-review\/([a-z0-9]+)$/i);
   const emailAuditMatch = path.match(/^\/email-audit\/([a-z0-9]+)$/i);
+  const filtrosMatch    = path.match(/^\/filtros\/([a-z0-9-]+)$/i);
   const isAccessPage      = path === '/acceso';
   const isContactPage     = path === '/contacto';
   const isPreferencesPage = path === '/preferencias';
@@ -32,12 +34,16 @@ function AppContent() {
     return <AclReviewPage token={aclReviewMatch[1]} />;
   }
 
+  if (filtrosMatch) {
+    return <BrowsingReportPage token={filtrosMatch[1]} />;
+  }
+
   if (emailAuditMatch) {
     return <EmailAuditPage token={emailAuditMatch[1]} />;
   }
 
   // Unknown public paths (not a known route pattern) → branded 404
-  const isKnownPath = path === '/' || shareMatch || aclReviewMatch || emailAuditMatch || isAccessPage || isContactPage || isPreferencesPage;
+  const isKnownPath = path === '/' || shareMatch || aclReviewMatch || emailAuditMatch || filtrosMatch || isAccessPage || isContactPage || isPreferencesPage;
   if (!isKnownPath && !loading && !user) {
     return (
       <div className="min-h-screen bg-[#0B192C] flex flex-col items-center justify-center px-4 text-center">

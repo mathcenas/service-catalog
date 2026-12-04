@@ -1,5 +1,5 @@
 # ==============================================================
-# mk-network-report.rsc  v1.4.0
+# mk-network-report.rsc  v1.4.1
 # Manda al portal Cenas IT cómo está armada la red del router:
 #   - redes LAN, WAN e IP pública (PPPoE / DHCP / IP Cloud)
 #   - nombre DDNS de IP Cloud
@@ -48,7 +48,7 @@
 :local wgDownMinutes 5
 # ─────────────────────────────────────────────────────────────
 
-:local scriptVersion "1.4.0"
+:local scriptVersion "1.4.1"
 :local issues [:toarray ""]
 
 # ── Redes (LAN / WAN) ─────────────────────────────────────────
@@ -383,8 +383,10 @@
 # paquetes: el portal calcula cuánto se frenó por día con la diferencia entre reportes. Un reinicio del
 # router pone los contadores en 0 (el portal lo detecta). Nombre del equipo: el del DHCP, si lo tiene.
 :local blocks [:toarray ""]
-:foreach r in=[/ip/firewall/filter/find where chain=forward action~"^(drop|reject)$" comment~"^([Bb]loque|[Cc]ortar)"] do={
-  :if ([:len $blocks] < 40) do={
+:foreach r in=[/ip/firewall/filter/find where chain=forward comment~"^([Bb]loque|[Cc]ortar)"] do={
+  # (la acción se revisa acá: un "$" dentro de la expresión de find se toma como variable)
+  :local bAct [:tostr [/ip/firewall/filter/get $r action]]
+  :if ([:len $blocks] < 40 && ($bAct = "drop" || $bAct = "reject")) do={
     :local bCmt ""
     :local bSrc ""
     :local bSrcList ""
