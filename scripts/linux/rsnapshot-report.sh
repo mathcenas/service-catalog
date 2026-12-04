@@ -149,6 +149,9 @@ for job_file in "$RSYNC_DIR"/rsync-*; do
   rsrc="${paths[-2]}"; rdst="${paths[-1]}"
   job="Clon · $(short_source "$rsrc")"
   code=1; note="sin log de rsync (--log-file) para este trabajo"; run_at=""
+  if [[ -n "$rlog" && ! -e "$rlog" ]]; then
+    code=2; note="el log $rlog todavía no existe (se crea en la próxima corrida; si su carpeta no existe, crearla)"
+  fi
   if [[ -n "$rlog" && -r "$rlog" ]]; then
     # Si varios trabajos comparten el log, se toma la última corrida que terminó (con su pid)
     last="$(grep -E 'sent [0-9,.]+ bytes|rsync error:' "$rlog" | tail -1)"
