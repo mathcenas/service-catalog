@@ -38,7 +38,7 @@ Deno.serve(async (req: Request) => {
   // Solo los campos que la página muestra
   const pick = (b: Record<string, unknown>) => ({
     comment: b.comment, src: b.src, src_list: b.src_list, src_mac: b.src_mac, device_name: b.device_name,
-    dst_list: b.dst_list, tls_host: b.tls_host, packets: b.packets, disabled: b.disabled,
+    dst_list: b.dst_list, tls_host: b.tls_host, packets: b.packets, disabled: b.disabled, sites: b.sites,
   });
   const beats = (rows ?? []).filter((r: any) => Array.isArray(r.blocks)).map((r: any) => ({
     service_id: r.service_id, received_at: r.received_at, payload: { blocks: r.blocks.map(pick) },

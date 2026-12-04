@@ -64,6 +64,11 @@ export function BrowsingReportPage({ token }: { token: string }) {
                 <div className="min-w-0">
                   <h2 className="text-base font-semibold text-white">{r.device}</h2>
                   <p className="text-sm text-slate-400 mt-0.5">Bloqueado: {r.items.join(' · ')}</p>
+                  {r.sites.length > 0 && (
+                    <ul className="flex flex-wrap gap-1.5 mt-2" aria-label="Sitios bloqueados">
+                      {r.sites.map(n => <li key={n} className="text-[11px] text-slate-300 bg-[#0B192C] border border-white/5 rounded-full px-2 py-0.5">{n}</li>)}
+                    </ul>
+                  )}
                 </div>
                 <div className="flex gap-5 text-right">
                   <div><p className="text-2xl font-bold text-white tabular-nums leading-none">{fmt(r.today)}</p><p className="text-[11px] text-slate-500 mt-1">hoy</p></div>
