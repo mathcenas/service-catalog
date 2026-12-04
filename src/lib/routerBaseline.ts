@@ -11,7 +11,8 @@ export type RouterSecurity = {
   pptp_bruteforce?: boolean;
   blocked_ips?: number;
   uy_ranges?: number;
-  fw_ports?: { port: string; protocol?: string; only_from?: string; in_interface?: string; comment?: string }[];
+  fw_ports?: { port: string | number;  // RouterOS a veces lo manda como número (Router LBBV)
+    protocol?: string; only_from?: string; in_interface?: string; comment?: string }[];
   dns_remote?: boolean;
   lan_on_slave?: string[];
   loop_protect_ports?: number;
@@ -44,10 +45,10 @@ export function evaluateBaseline(sec: RouterSecurity | null | undefined, reportI
   const svc = (n: string) => (sec.services ?? []).find(s => s.name === n);
   const vpn = sec.vpn_servers ?? {};
   const ports = sec.fw_ports ?? [];
-  const pptpAccept = ports.filter(p => p.port.split(',').includes('1723'));
+  const pptpAccept = ports.filter(p => String(p.port ?? '').split(',').includes('1723'));
   const insecureOn = INSECURE.filter(n => { const s = svc(n); return s && !s.disabled && !s.address; });
   const winbox = svc('winbox');
-  const winboxRuleOpen = ports.some(p => p.port.split(',').includes('8291') && !p.only_from);
+  const winboxRuleOpen = ports.some(p => String(p.port ?? '').split(',').includes('8291') && !p.only_from);
   const winboxOpen = !!winbox && !winbox.disabled && !winbox.address && (winboxRuleOpen || !sec.drop_wan);
   const disk = sec.disk_logging ?? '';
   const nwActive = (sec.netwatch ?? []).filter(n => !n.disabled);
