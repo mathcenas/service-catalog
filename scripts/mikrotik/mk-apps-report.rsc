@@ -143,7 +143,7 @@
 
 :if ($cenasAppsDry = true) do={
   # Prueba: muestra lo que mandaría y no avanza el puntero (la próxima corrida vuelve a leer lo mismo)
-  :put ("Consultas del equipo leídas: " . $lines)
+  :put ("Consultas del equipo leidas: " . $lines)
   :put [:serialize to=json value=$payload]
 } else={
   :do {
