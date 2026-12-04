@@ -101,6 +101,7 @@ async function currentAlerts(): Promise<Alert[]> {
         detail: `Sin backup hace ${h} h (frecuencia ${FREQUENCY_LABEL[maxAge] ?? `cada ${maxAge} h`}). Último: ${fmtUY(s.last_backup_at)}.` });
     }
   }
+  alerts.push(...await backupJobAlerts(active, new Set(alerts.map(a => a.serviceId))));
 
   // Dejó de reportar: telemetría activada, reportó alguna vez y no reporta hace SIGNAL_HOURS
   // Último reporte de cada servicio con una consulta por servicio (limit 1). Antes se pedían todos
@@ -156,6 +157,9 @@ async function currentAlerts(): Promise<Alert[]> {
     }
   }
 
+  // Tailscale desconectado (los backups a la nube viajan por ahí)
+  alerts.push(...await tailscaleAlerts(monitored, lastHealth));
+
   // Corte de energía por sitio
   alerts.push(...await powerAlerts(monitored, lastBeat, lastHealth, lastBeatEveryH));
 
@@ -167,6 +171,86 @@ async function currentAlerts(): Promise<Alert[]> {
       detail: `Estado operativo: ${s.operational_status}.` });
   }
   return alerts;
+}
+
+// Backups por trabajo. La alerta del servicio mira el último backup de cualquier trabajo: con un Cobian
+// diario OK, un Kopia parado días no se veía (RMI, 30/11), ni una réplica de Veeam que falla todas las
+// noches mientras otro trabajo sale bien. Acá cada trabajo se compara con su propia frecuencia.
+const JOB_RETIRED_DAYS = 14;  // sin correr hace más: dado de baja o renombrado (la alerta del servicio cubre el silencio total)
+const JOB_FAILED_HOURS = 72;
+const JOB_SKIP =/^veeam\s*-\s*resumen diario\b|^Copia física/i;   // resúmenes que repiten otros trabajos; copias manuales
+async function backupJobAlerts(active: any[], serviceHasAlert: Set<string>): Promise<Alert[]> {
+  const { data, error } = await supabase.rpc("backup_job_status", { p_days: 35 });
+  if (error) { console.error("[sync-alert-tickets] backup_job_status:", error.message); return []; }
+  const rows = (data ?? []) as { service_id: string; job_name: string; last_at: string; last_status: string;
+    expected_h: number | null; run_days: number; median_gap_h: number | null; last_failed_at: string | null }[];
+  const byId = new Map(active.map(s => [s.id, s]));
+  // Un trabajo que ahora reporta en otro servicio del mismo cliente (se cambió el servicio del script): el viejo no cuenta
+  const newestByClientJob = new Map<string, string>();
+  for (const r of rows) {
+    const s = byId.get(r.service_id); if (!s) continue;
+    const k = `${s.client_id}|${r.job_name}`;
+    if ((newestByClientJob.get(k) ?? "") < r.last_at) newestByClientJob.set(k, r.last_at);
+  }
+  const out: Alert[] = [];
+  for (const r of rows) {
+    const s = byId.get(r.service_id);
+    if (!s || serviceHasAlert.has(s.id) || s.backup_max_age_hours === 0 || JOB_SKIP.test(r.job_name)) continue;
+    const age = hoursSince(r.last_at);
+    if (age > JOB_RETIRED_DAYS * 24) continue;
+    if (newestByClientJob.get(`${s.client_id}|${r.job_name}`) !== r.last_at) continue;
+    const label = `${s.business_name || s.name} (${r.job_name})`;
+    const base = { userId: s.user_id, clientId: s.client_id ?? null, serviceId: s.id, key: `backup-job:${s.id}:${r.job_name}`, kind: "backup" as Kind };
+    // Fallido: solo mientras es reciente; un trabajo que falló y no volvió a correr (borrado) pasa a la regla de atrasado
+    if ((r.last_status === "failed" || r.last_status === "error") && age <= JOB_FAILED_HOURS) {
+      out.push({ ...base, priority: "high", title: `Backup fallido — ${label}`,
+        detail: `La última corrida del trabajo "${r.job_name}" falló (${fmtUY(r.last_at)}). Otros trabajos del equipo pueden estar bien: este no.` });
+      continue;
+    }
+    const cadence = Number(r.expected_h) || (r.run_days >= 3 ? Number(r.median_gap_h) : 0);
+    if (!cadence) continue;   // trabajo nuevo o manual: todavía no se sabe cada cuánto corre
+    if (age <= Math.max(cadence * 1.5, cadence + 12)) continue;
+    out.push({ ...base, priority: age > cadence * 3 ? "high" : "medium", title: `Backup atrasado — ${label}`,
+      detail: `El trabajo "${r.job_name}" corre ${cadence >= 23 && cadence <= 25 ? "una vez por día" : `cada ${Math.round(cadence)} h`} y no reporta desde el ${fmtUY(r.last_at)} (${Math.round(age)} h).` });
+  }
+  return out;
+}
+
+// Tailscale: el system-health manda el estado (backend) y kopia-report el ping al repositorio.
+// Avisa si se desconectó un equipo donde estaba funcionando (NeedsLogin = se cerró la sesión o venció la
+// clave), si kopia-report no llega al repositorio, o si la clave del equipo vence en una semana.
+const TS_KEY_WARN_DAYS = 7;
+async function tailscaleAlerts(monitored: any[], lastHealth: Record<string, any>): Promise<Alert[]> {
+  const out: Alert[] = [];
+  const since = new Date(Date.now() - 14 * 86_400_000).toISOString();
+  for (const s of monitored) {
+    const lh = lastHealth[s.id];
+    const ts = lh?.source === "system-health" && hoursSince(lh.received_at) < HEALTH_HOURS ? lh.payload?.tailscale : null;
+    const issues: string[] = [];
+    if (ts && typeof ts === "object" && ts.backend && ts.backend !== "Running") {
+      const { count } = await supabase.from("service_heartbeats").select("id", { count: "exact", head: true })
+        .eq("service_id", s.id).eq("source", "system-health").gte("received_at", since).eq("payload->tailscale->>backend", "Running");
+      if (count) issues.push(ts.backend === "NeedsLogin"
+        ? "Tailscale desconectado: pide iniciar sesión (se cerró la sesión del usuario o venció la clave)"
+        : `Tailscale detenido (${ts.backend})`);
+    }
+    // key_days_left viene vacío en el script de Windows: se calcula con key_expiry (Number(null) daba 0 = "vence hoy")
+    const kdl = ts?.self?.key_days_left != null ? Number(ts.self.key_days_left)
+      : ts?.self?.key_expiry ? (Date.parse(ts.self.key_expiry) - Date.now()) / 86_400_000 : NaN;
+    if (ts?.backend === "Running" && ts?.self?.key_expiry && Number.isFinite(kdl) && kdl <= TS_KEY_WARN_DAYS) {
+      issues.push(`La clave de Tailscale de ${ts.self.name ?? "este equipo"} vence en ${Math.max(0, Math.round(kdl))} días: desactivar el vencimiento en la consola`);
+    }
+    const { data: ping } = await supabase.from("service_heartbeats").select("status, message, received_at")
+      .eq("service_id", s.id).eq("source", "tailscale").order("received_at", { ascending: false }).limit(1).maybeSingle();
+    if (ping && hoursSince(ping.received_at) < 26 && ping.status === "failed") {
+      issues.push(`${ping.message ?? "Sin conectividad Tailscale"} (control de Kopia del ${fmtUY(ping.received_at)}): los backups a la nube no salen`);
+    }
+    if (!issues.length) continue;
+    out.push({ userId: s.user_id, clientId: s.client_id ?? null, serviceId: s.id, key: `tailscale:${s.id}`, kind: "health",
+      priority: issues.some(t => !t.startsWith("La clave")) ? "high" : "medium", issues,
+      title: `Tailscale — ${s.business_name || s.name}`, detail: issues.map(t => `• ${t}`).join("\n") });
+  }
+  return out;
 }
 
 // Hora de arranque de un equipo según su último reporte: boot_time (scripts nuevos), o hora del reporte menos

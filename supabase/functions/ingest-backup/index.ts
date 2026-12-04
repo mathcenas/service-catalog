@@ -24,7 +24,12 @@ Deno.serve(async (req: Request) => {
 
   try {
     const body = await req.json();
-    const { service_id, job_name, status, size_bytes, duration_seconds, details, backed_up_at, suppress_email } = body;
+    const { service_id, job_name: rawJobName, status, size_bytes, duration_seconds, details, backed_up_at, suppress_email } = body;
+    // El resumen de Cobian traía la cantidad de destinos en el nombre ("(9 destinos)"): cada vez que se
+    // agregaba o borraba un destino aparecía un job nuevo y el viejo quedaba con su último estado.
+    const job_name = typeof rawJobName === "string"
+      ? rawJobName.replace(/^Cobian Reflector\s*[—-]\s*Resumen diario\s*\(\d+\s+(destinos?|jobs?)\)\s*$/i, "Cobian Reflector — Resumen diario")
+      : rawJobName;
     // Cada cuánto corre el job según la herramienta (ej. la política de Kopia): opcional
     const expectedRaw = Number(body.expected_interval_hours);
     const expectedInterval = Number.isFinite(expectedRaw) && expectedRaw > 0 && expectedRaw <= 2000 ? expectedRaw : null;

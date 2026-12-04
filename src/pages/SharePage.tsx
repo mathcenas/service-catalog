@@ -1743,7 +1743,7 @@ function RouterSecuritySummary({ serviceId, net }: { serviceId: string; net: Ser
   if (!hb) return null;
   const sec = (hb.payload as { security: RouterSecurity }).security;
   const vpn = sec.vpn_servers ?? {};
-  const pptpPorts = (sec.fw_ports ?? []).filter(p => p.port.split(',').includes('1723'));
+  const pptpPorts = (sec.fw_ports ?? []).filter(p => String(p.port ?? '').split(',').includes('1723'));
   const vpnProtected = !vpn.pptp || (pptpPorts.length > 0 && pptpPorts.every(p => !!p.only_from) && !!sec.pptp_bruteforce);
   const watched = (sec.netwatch ?? []).filter(n => !n.disabled);
   const down = netwatchDown(sec);

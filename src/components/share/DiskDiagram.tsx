@@ -1,4 +1,4 @@
-import { marketSize } from '../../lib/hardwareAlerts';
+import { failingSerials, marketSize } from '../../lib/hardwareAlerts';
 
 // Dibujo de los discos de un servidor para el portal del cliente: un disco por tarjeta y, si hay
 // espejo, si los datos están protegidos. El cliente no necesita saber qué es un RAID: ve dos discos
@@ -7,7 +7,6 @@ import { marketSize } from '../../lib/hardwareAlerts';
 
 type Smart = { dev?: string; model?: string; serial?: string; capacity?: string; type?: string; status?: string; temp_c?: number | null; uncorrectable_errors?: number };
 type Raid = { name?: string; status?: string; health?: string; resiliency?: string };
-type DiskEvent = { severity?: string; serial?: string | null; count?: number };
 type State = 'ok' | 'warning' | 'error' | 'missing';
 
 type Tile = { key: string; label: string; sub: string; state: State; note: string };
@@ -17,8 +16,7 @@ const clean = (s: unknown) => String(s ?? '').replace(/^ATA\s+/i, '').trim();
 function tilesFrom(payload: Record<string, unknown>) {
   const smart = (Array.isArray(payload.disk_smart) ? payload.disk_smart : []) as Smart[];
   const raid = (Array.isArray(payload.disk_raid) ? payload.disk_raid : []) as Raid[];
-  const events = (Array.isArray(payload.disk_events) ? payload.disk_events : []) as DiskEvent[];
-  const badSerials = new Set(events.filter(e => e.severity === 'error' && e.serial).map(e => clean(e.serial)));
+  const badSerials = failingSerials(payload);   // por serie o por el número de disco de Windows
 
   let diskNo = 0;   // numeración solo de los discos sueltos (la controladora no cuenta)
   const tiles: Tile[] = [...smart]

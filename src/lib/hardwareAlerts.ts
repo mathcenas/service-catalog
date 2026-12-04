@@ -13,7 +13,24 @@ export type HardwareAlert = {
   since?: string | null;  // ISO: primer error visto
 };
 
-type DiskEvent = { source: string; id: number; severity: string; count: number; first?: string; last?: string; volume?: string | null; serial?: string | null; disk?: string | null; model?: string | null };
+type DiskEvent = { source: string; id: number; severity: string; count: number; first?: string; last?: string; volume?: string | null; serial?: string | null; disk?: string | null; model?: string | null; sample?: string | null };
+
+// Windows suele registrar el error sin serie, solo con el número de disco ("\Device\Harddisk1\DR1"),
+// que es el mismo "dev" del disco en disk_smart: así se sabe cuál de dos discos iguales es el que falla.
+export function failingSerials(payload: Record<string, unknown> | null | undefined): Set<string> {
+  const p = payload ?? {};
+  const smart = (Array.isArray(p.disk_smart) ? p.disk_smart : []) as DiskSmart[];
+  const events = (Array.isArray(p.disk_events) ? p.disk_events : []) as DiskEvent[];
+  const out = new Set<string>();
+  for (const e of events) {
+    if (e.severity !== 'error') continue;
+    if (e.serial) { out.add(clean(e.serial).replace(/^ATA\s+/i, '')); continue; }
+    const n = String(e.sample ?? '').match(/Harddisk(\d+)\\DR\d+/i)?.[1];
+    const d = n != null ? smart.find(s => String(s.dev) === n) : undefined;
+    if (d?.serial) out.add(clean(d.serial).replace(/^ATA\s+/i, ''));
+  }
+  return out;
+}
 type DiskSmart = { dev?: string; model?: string; serial?: string; capacity?: string; status?: string; smart_health?: string; temp_c?: number | null; pct_used?: number | null; uncorrectable_errors?: number };
 type DiskRaid = { name?: string; status?: string; health?: string; resiliency?: string };
 
@@ -44,7 +61,7 @@ export function hardwareAlerts(payload: Record<string, unknown> | null | undefin
   // 1) Errores de hardware de un disco (Visor de eventos): se agrupan por disco
   const bad = events.filter(e => e.severity === 'error');
   if (bad.length) {
-    const serial = bad.find(e => e.serial)?.serial ?? null;
+    const serial = bad.find(e => e.serial)?.serial ?? [...failingSerials(p)][0] ?? null;
     const model = bad.find(e => e.model)?.model ?? null;
     const volume = bad.find(e => e.volume)?.volume ?? null;
     // Los errores del propio disco; si no hay (solo NTFS o la controladora), todos

@@ -23,7 +23,7 @@ param(
 . "$PSScriptRoot\config.ps1"
 [System.Net.WebRequest]::DefaultWebProxy = New-Object System.Net.WebProxy
 
-$SCRIPT_VERSION = "1.3.3"
+$SCRIPT_VERSION = "1.3.4"
 
 if (-not (Get-Command Invoke-Kuma -ErrorAction SilentlyContinue)) {
     function Invoke-Kuma { param([string]$Status, [string]$Msg) }
@@ -59,14 +59,15 @@ $headers = @{
 
 function Send-BackupReport($status, $jobName, $tasks, $totalBytes, $totalSeconds, $backedUpAt) {
     # $tasks = array de PSCustomObject con campos job, status, size (GB), dur (min)
-    $detailsJson = $tasks | ForEach-Object {
+    # -AsArray no existe en Windows PowerShell 5.1: el detalle por destino llegaba vacío
+    $detailsJson = ConvertTo-Json -Compress -Depth 3 -InputObject @($tasks | ForEach-Object {
         @{
             job    = $_.job
             status = $_.status
             size   = [math]::Round($_.sizeBytes / 1GB, 2)
             dur    = [math]::Round($_.durationSeconds / 60, 1)
         }
-    } | ConvertTo-Json -Compress -Depth 3 -AsArray
+    })
 
     $body = @{
         service_id       = $SMB_SERVICE_ID
@@ -249,7 +250,7 @@ if ($todayContent -notmatch 'Backing up the task') {
 if (-not (Test-Path $logPath)) {
     Write-Log "No se encontró log de hoy: $logPath"
     $fallbackTask = @([PSCustomObject]@{ job = "Cobian Reflector"; status = "failed"; sizeBytes = 0; durationSeconds = 0 })
-    Send-BackupReport "failed" "Cobian Reflector — Resumen diario (1 job)" $fallbackTask 0 0 (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+    Send-BackupReport "failed" "Cobian Reflector — Resumen diario" $fallbackTask 0 0 (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
     exit 1
 }
 
@@ -286,7 +287,7 @@ $blocks = Split-CobianBlocks $content
 if ($blocks.Count -eq 0) {
     Write-Log "No se encontraron bloques de tarea en el log"
     $fallbackTask = @([PSCustomObject]@{ job = "Cobian Reflector"; status = "failed"; sizeBytes = 0; durationSeconds = 0 })
-    Send-BackupReport "failed" "Cobian Reflector — Resumen diario (1 job)" $fallbackTask 0 0 (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+    Send-BackupReport "failed" "Cobian Reflector — Resumen diario" $fallbackTask 0 0 (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
     exit 1
 }
 
@@ -334,7 +335,8 @@ $totalBytes   = ($taskRows | Measure-Object -Property sizeBytes -Sum).Sum
 $totalSeconds = ($taskRows | Measure-Object -Property durationSeconds -Sum).Sum
 $backedUpAt   = ($toReport | Sort-Object BackedUpAt | Select-Object -Last 1).BackedUpAt
 $jobCount     = $taskRows.Count
-$jobLabel     = "Cobian Reflector — Resumen diario ($jobCount destino$(if ($jobCount -ne 1) {'s'}))"
+# Nombre fijo: con la cantidad de destinos en el nombre, cada alta o baja de un destino creaba un job nuevo
+$jobLabel     = "Cobian Reflector — Resumen diario"
 
 Send-BackupReport $globalStatus $jobLabel $taskRows $totalBytes $totalSeconds $backedUpAt
 
