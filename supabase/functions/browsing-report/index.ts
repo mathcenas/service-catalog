@@ -1,9 +1,12 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "npm:@supabase/supabase-js@2";
 
-// Página /filtros/<token>: los filtros de navegación de la red de un cliente (mk-network-report 1.4.0+,
-// payload.blocks) de los últimos 8 días. Sin sesión (verify_jwt desactivado): el token es la llave y
-// solo devuelve los bloqueos (nada más del reporte del router: ni equipos, ni túneles, ni seguridad).
+// Página /filtros/<token>: qué apps se le bloquean a cada equipo y cuáles usa, de los últimos 8 días.
+// Sin sesión (verify_jwt desactivado): el token es la llave.
+//   - mk-apps (scripts/mikrotik/mk-apps-report.rsc, cada 5 min): por app, los minutos con actividad.
+//     Se devuelve ya sumado por día (intentos = minutos distintos con intentos; uso = minutos con uso).
+//   - mk-network (blocks): las reglas de bloqueo activas, para nombrar lo bloqueado si todavía no hay mk-apps.
+// No devuelve nada más del router (ni equipos de la red, ni túneles, ni seguridad).
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -12,6 +15,11 @@ const corsHeaders = {
 };
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { ...corsHeaders, "Content-Type": "application/json" } });
+const TZ = "America/Montevideo";
+const dayOf = (iso: string) => new Date(iso).toLocaleDateString("en-CA", { timeZone: TZ });
+const hhmmOf = (iso: string) => new Date(iso).toLocaleTimeString("en-GB", { timeZone: TZ, hour: "2-digit", minute: "2-digit" });
+
+type AppAgg = { app: string; minutes: Map<string, Set<string>>; last: string | null };
 
 Deno.serve(async (req: Request) => {
   if (req.method === "OPTIONS") return new Response(null, { status: 200, headers: corsHeaders });
@@ -22,26 +30,72 @@ Deno.serve(async (req: Request) => {
   const { data: tk } = await supabase.from("browsing_report_tokens")
     .select("client_id, label, revoked, clients(company_name)").eq("token", token).maybeSingle();
   if (!tk || tk.revoked) return json({ error: "Enlace inválido" }, 404);
+  const client = (tk as any).clients?.company_name ?? null;
 
   const { data: services } = await supabase.from("services").select("id").eq("client_id", tk.client_id);
   const ids = (services ?? []).map((s: { id: string }) => s.id);
-  if (!ids.length) return json({ client: (tk as any).clients?.company_name ?? null, label: tk.label, beats: [] });
-
   const since = new Date(Date.now() - 8 * 86_400_000).toISOString();
-  const { data: rows, error } = await supabase.from("service_heartbeats")
+  const days = Array.from({ length: 7 }, (_, i) => dayOf(new Date(Date.now() - (6 - i) * 86_400_000).toISOString()));
+  const today = days[6];
+  if (!ids.length) return json({ client, label: tk.label, days, devices: [], beats: [] });
+
+  // Reportes de apps: hasta 288 por día y equipo; se leen por páginas (la API corta en 1000 filas)
+  const appRows: any[] = [];
+  for (let from = 0; from < 6000; from += 1000) {
+    const { data, error } = await supabase.from("service_heartbeats")
+      .select("received_at, p:payload")
+      .in("service_id", ids).eq("source", "mk-apps").gte("received_at", since)
+      .order("received_at", { ascending: true }).range(from, from + 999);
+    if (error) return json({ error: "No se pudo leer el reporte" }, 500);
+    appRows.push(...(data ?? []));
+    if (!data || data.length < 1000) break;
+  }
+
+  // equipo → { bloqueadas, permitidas } → app → día → minutos distintos
+  const devs = new Map<string, { device: string; name: string; blocked: Map<string, AppAgg>; allowed: Map<string, AppAgg>; lastReport: string }>();
+  const add = (m: Map<string, AppAgg>, app: string, day: string, mins: string[], at: string) => {
+    const a = m.get(app) ?? { app, minutes: new Map(), last: null };
+    const set = a.minutes.get(day) ?? new Set<string>();
+    for (const x of mins) set.add(x);
+    a.minutes.set(day, set);
+    const lastMin = mins.length ? [...mins].sort().at(-1)! : hhmmOf(at);
+    const stamp = `${day} ${lastMin}`;
+    if (!a.last || stamp > a.last) a.last = stamp;
+    m.set(app, a);
+  };
+  for (const r of appRows) {
+    const p = r.p ?? {};
+    const dev = String(p.device ?? "");
+    if (!dev) continue;
+    const d = devs.get(dev) ?? { device: dev, name: String(p.device_name ?? ""), blocked: new Map(), allowed: new Map(), lastReport: r.received_at };
+    d.lastReport = r.received_at;
+    if (p.device_name) d.name = String(p.device_name);
+    const day = dayOf(r.received_at);
+    for (const b of Array.isArray(p.blocked) ? p.blocked : []) if (b?.app) add(d.blocked, String(b.app), day, (b.minutes ?? []).map(String), r.received_at);
+    for (const b of Array.isArray(p.allowed) ? p.allowed : []) if (b?.app) add(d.allowed, String(b.app), day, (b.minutes ?? []).map(String), r.received_at);
+    devs.set(dev, d);
+  }
+  const summarize = (m: Map<string, AppAgg>) => [...m.values()].map(a => {
+    const per = days.map(day => ({ day, n: a.minutes.get(day)?.size ?? 0 }));
+    return { app: a.app, today: a.minutes.get(today)?.size ?? 0, week: per.reduce((n, x) => n + x.n, 0), last: a.last, days: per };
+  }).filter(a => a.week > 0).sort((x, y) => y.week - x.week);
+  const devices = [...devs.values()].map(d => ({
+    device: d.device, name: d.name, last_report: d.lastReport, blocked: summarize(d.blocked), allowed: summarize(d.allowed),
+  }));
+
+  // Reglas de bloqueo activas (mk-network): para nombrar lo bloqueado aunque todavía no haya datos de apps
+  const { data: net } = await supabase.from("service_heartbeats")
     .select("service_id, received_at, blocks:payload->blocks")
     .in("service_id", ids).eq("source", "mk-network").gte("received_at", since)
     .not("payload->blocks", "is", null)
-    .order("received_at", { ascending: true }).limit(1000);
-  if (error) return json({ error: "No se pudo leer el reporte" }, 500);
-
-  // Solo los campos que la página muestra
+    .order("received_at", { ascending: false }).limit(1);
   const pick = (b: Record<string, unknown>) => ({
     comment: b.comment, src: b.src, src_list: b.src_list, src_mac: b.src_mac, device_name: b.device_name,
-    dst_list: b.dst_list, tls_host: b.tls_host, packets: b.packets, disabled: b.disabled, sites: b.sites,
+    dst_list: b.dst_list, tls_host: b.tls_host, packets: b.packets, disabled: b.disabled,
   });
-  const beats = (rows ?? []).filter((r: any) => Array.isArray(r.blocks)).map((r: any) => ({
+  const beats = (net ?? []).filter((r: any) => Array.isArray(r.blocks)).map((r: any) => ({
     service_id: r.service_id, received_at: r.received_at, payload: { blocks: r.blocks.map(pick) },
   }));
-  return json({ client: (tk as any).clients?.company_name ?? null, label: tk.label, beats });
+
+  return json({ client, label: tk.label, days, devices, beats });
 });
