@@ -21,6 +21,8 @@ import { backupMaxAgeHours, jobMaxAgeHours, isRetiredJob } from '../lib/backupSc
 import { ReferencesSection } from '../components/share/ReferencesSection';
 import { appKind } from '../lib/appKinds';
 import { hardwareAlerts, type HardwareAlert } from '../lib/hardwareAlerts';
+import { groupBackupsForClient } from '../lib/backupGroups';
+import { BrowsingBlocks } from '../components/share/BrowsingBlocks';
 import { DiskDiagram, hasDiskData } from '../components/share/DiskDiagram';
 
 type Props = { token: string };
@@ -208,7 +210,7 @@ export function SharePage({ token }: Props) {
         const [{ data: hbData }, { data: sysHbData }, { data: backupsData }, { data: uptimeData }] = await Promise.all([
           supabase.from('service_heartbeats').select(shareSelect('service_heartbeats')).in('service_id', serviceIds).eq('source', 'speedtest').gte('received_at', since48h).order('received_at', { ascending: true }),
           supabase.from('service_heartbeats').select(shareSelect('service_heartbeats')).in('service_id', serviceIds).in('source', ['system-health', 'backup-folder', 'db-check', 'smb-check', 'tailscale']).gte('received_at', new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString()).order('received_at', { ascending: false }),
-          supabase.from('service_backups').select('id,service_id,job_name,status,size_bytes,duration_seconds,backed_up_at,expected_interval_hours').in('service_id', serviceIds).order('backed_up_at', { ascending: false }).limit(100),
+          supabase.from('service_backups').select('id,service_id,job_name,status,size_bytes,duration_seconds,backed_up_at,expected_interval_hours').in('service_id', serviceIds).order('backed_up_at', { ascending: false }).limit(600),
           supabase.from('uptime_events').select('id,service_id,monitor_name,event_type,message,duration_seconds,occurred_at').in('service_id', serviceIds).gte('occurred_at', since30d).order('occurred_at', { ascending: false }),
         ]);
         setHeartbeats(hbData || []);
@@ -255,7 +257,7 @@ export function SharePage({ token }: Props) {
       if (serviceIds.length === 0) return;
       const [{ data: sysHbData }, { data: backupsData }] = await Promise.all([
         supabase.from('service_heartbeats').select(shareSelect('service_heartbeats')).in('service_id', serviceIds).in('source', ['system-health', 'backup-folder', 'db-check', 'smb-check', 'tailscale']).gte('received_at', new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString()).order('received_at', { ascending: false }),
-        supabase.from('service_backups').select('id,service_id,job_name,status,size_bytes,duration_seconds,backed_up_at,expected_interval_hours').in('service_id', serviceIds).order('backed_up_at', { ascending: false }).limit(100),
+        supabase.from('service_backups').select('id,service_id,job_name,status,size_bytes,duration_seconds,backed_up_at,expected_interval_hours').in('service_id', serviceIds).order('backed_up_at', { ascending: false }).limit(600),
       ]);
       if (sysHbData) {
         setSystemHeartbeats(sysHbData.filter(h => h.source !== 'tailscale'));
@@ -401,7 +403,7 @@ export function SharePage({ token }: Props) {
         </nav>
 
         <main className="max-w-5xl mx-auto px-4 py-6">
-          {section === 'overview' && <OverviewSection services={activeServices} roadmap={roadmap} changes={changes} getTypeName={getTypeName} backups={backups} uptimeEvents={uptimeEvents} supportHours={supportHours} systemHeartbeats={systemHeartbeats} vpnHeartbeats={vpnHeartbeats} cpuWatch={cpuWatch} clientApps={clientApps} licenses={licenses} riskFlags={client?.risk_flags ?? []} incidents={incidents} />}
+          {section === 'overview' && <OverviewSection services={activeServices} roadmap={roadmap} changes={changes} getTypeName={getTypeName} backups={backups} uptimeEvents={uptimeEvents} supportHours={supportHours} systemHeartbeats={systemHeartbeats} vpnHeartbeats={vpnHeartbeats} cpuWatch={cpuWatch} clientApps={clientApps} licenses={licenses} riskFlags={client?.risk_flags ?? []} incidents={incidents} netHeartbeats={netHeartbeats} />}
           {section === 'services' && <ServiceCatalog services={services} projects={projects} getTypeName={getTypeName} getProjectName={getProjectName} expandedService={expandedService} setExpandedService={setExpandedService} heartbeats={heartbeats} backups={backups} systemHeartbeats={systemHeartbeats} netHeartbeats={netHeartbeats} />}
           {section === 'licenses' && <LicensesSection licenses={licenses} services={services} />}
           {section === ('tickets' as Section) && <TicketsSection items={roadmap.filter(r => r.category === 'problem' || r.category === 'change_request')} updates={roadmapUpdates} />}
@@ -507,11 +509,11 @@ const RISK_FLAG_LABELS: Record<string, string> = {
   no_bco_plan:         'Sin plan de BCO documentado',
 };
 
-function OverviewSection({ services, roadmap, changes, getTypeName, backups, uptimeEvents, supportHours, systemHeartbeats, vpnHeartbeats, cpuWatch, clientApps, licenses, riskFlags, incidents }: {
+function OverviewSection({ services, roadmap, changes, getTypeName, backups, uptimeEvents, supportHours, systemHeartbeats, vpnHeartbeats, cpuWatch, clientApps, licenses, riskFlags, incidents, netHeartbeats = [] }: {
   services: Service[]; roadmap: RoadmapItem[]; changes: ServiceChange[]; getTypeName: (id: string) => string;
   backups: ServiceBackup[]; uptimeEvents: UptimeEvent[]; supportHours: SupportHour[];
   systemHeartbeats: ServiceHeartbeat[]; vpnHeartbeats: ServiceHeartbeat[]; cpuWatch: ServiceHeartbeat[]; clientApps: ClientApp[]; licenses: ClientLicense[];
-  riskFlags: string[]; incidents: ServiceIncident[];
+  riskFlags: string[]; incidents: ServiceIncident[]; netHeartbeats?: ServiceHeartbeat[];
 }) {
   const upcoming = roadmap.filter(r => r.status !== 'Released');
   const recentChanges = changes.slice(0, 3);
@@ -568,6 +570,7 @@ function OverviewSection({ services, roadmap, changes, getTypeName, backups, upt
 
       <BackupStatus services={services} backups={backups} kopiaDest={kopiaDestinations(services, systemHeartbeats, vpnHeartbeats)} />
       <UptimeStatus services={services} uptimeEvents={uptimeEvents} />
+      <BrowsingBlocks net={netHeartbeats} />
 
       <IncidentPanel incidents={incidents} />
 
@@ -925,7 +928,7 @@ function BackupStatus({ services, backups, kopiaDest = {} }: { services: Service
       </div>
       <div className="bg-[#1E293B] rounded-xl border border-white/5 divide-y divide-white/5">
         {withBackup.map(s => {
-          const svcBackups = backups.filter(b => b.service_id === s.id);
+          const svcBackups = groupBackupsForClient(s, backups.filter(b => b.service_id === s.id));
 
           // Group by job_name, preserving order (most recent first per group)
           // Offline copies are shown separately in the custody panel below

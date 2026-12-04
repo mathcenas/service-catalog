@@ -1,0 +1,97 @@
+import { ShieldBan } from 'lucide-react';
+
+// "Filtros de navegación" en el portal del cliente: lo que el router bloquea a pedido del cliente
+// (mk-network-report 1.4.0+, payload.blocks) y cuánto frenó. Agrupado por equipo, sin términos técnicos.
+//
+// El router manda el contador acumulado de paquetes de cada regla. Lo frenado en un período es la suma
+// de las diferencias entre reportes; si el contador baja (el router se reinició) se cuenta desde 0.
+
+type Block = {
+  comment?: string; src?: string; src_list?: string; src_mac?: string; device_name?: string;
+  dst_list?: string; tls_host?: string; packets?: number | string; disabled?: boolean | string;
+};
+type Beat = { service_id: string; received_at: string; payload: unknown };
+
+const num = (v: unknown) => Number(String(v ?? '0').replace(/[^\d]/g, '')) || 0;
+const off = (v: unknown) => v === true || v === 'true';
+const ruleKey = (b: Block) => [b.comment, b.src, b.src_list, b.src_mac, b.dst_list, b.tls_host].map(x => x ?? '').join('|');
+
+// "Bloquear Spotify, YouTube y WhatsApp a .176" → "Spotify, YouTube y WhatsApp"
+// "Bloquear DoH a .176" → "DNS cifrado (para que no se salte el filtro)"; "Cortar QUIC…" → se omite (es técnico)
+function what(comment: string): string | null {
+  if (/^cortar\b/i.test(comment) || /\bquic\b/i.test(comment)) return null;
+  if (/\bdoh\b|dns.*(https|cifrad)/i.test(comment)) return 'DNS cifrado (para que el filtro no se pueda saltear)';
+  return comment.replace(/^bloque(ar|o)\s+/i, '').replace(/\s+(a|al|para)\s+(\.|\d|[\w-]+$).*$/i, '').trim() || comment;
+}
+
+/** Diferencia acumulada del contador entre reportes desde `since` (ms) */
+function frenado(series: { t: number; p: number }[], since: number) {
+  let total = 0;
+  for (let i = 1; i < series.length; i++) {
+    if (series[i].t < since) continue;
+    const d = series[i].p - series[i - 1].p;
+    total += d >= 0 ? d : series[i].p;   // contador reiniciado
+  }
+  return total;
+}
+
+export function BrowsingBlocks({ net }: { net: Beat[] }) {
+  // Del más viejo al más nuevo, solo reportes que traen bloqueos
+  const beats = net.filter(h => Array.isArray((h.payload as { blocks?: unknown } | null)?.blocks))
+    .sort((a, b) => a.received_at.localeCompare(b.received_at));
+  if (!beats.length) return null;
+  const latestByRouter = new Map<string, Beat>();
+  for (const h of beats) latestByRouter.set(h.service_id, h);
+
+  const now = Date.now();
+  const dayStart = new Date(); dayStart.setHours(0, 0, 0, 0);
+  type Row = { device: string; items: string[]; today: number; week: number };
+  const byDevice = new Map<string, Row>();
+
+  for (const [routerId, last] of latestByRouter) {
+    const blocks = ((last.payload as { blocks: Block[] }).blocks ?? []).filter(b => !off(b.disabled));
+    const history = beats.filter(h => h.service_id === routerId);
+    for (const b of blocks) {
+      const ip = b.src ?? '';
+      const device = b.device_name || (ip ? `Equipo ${ip}` : b.src_list ? `Equipos de la lista "${b.src_list}"` : b.src_mac ? `Equipo ${b.src_mac}` : 'Toda la red');
+      const key = `${device}|${ip}`;
+      const series = history.map(h => {
+        const r = ((h.payload as { blocks: Block[] }).blocks ?? []).find(x => ruleKey(x) === ruleKey(b));
+        return r ? { t: new Date(h.received_at).getTime(), p: num(r.packets) } : null;
+      }).filter((x): x is { t: number; p: number } => x !== null);
+      const row = byDevice.get(key) ?? { device: ip && b.device_name ? `${b.device_name} (${ip})` : device, items: [], today: 0, week: 0 };
+      const w = what(b.comment ?? '');
+      if (w && !row.items.includes(w)) row.items.push(w);
+      row.today += frenado(series, dayStart.getTime());
+      row.week += frenado(series, now - 7 * 86_400_000);
+      byDevice.set(key, row);
+    }
+  }
+  const rows = [...byDevice.values()].filter(r => r.items.length);
+  if (!rows.length) return null;
+  const fmt = (n: number) => n.toLocaleString('es-UY');
+
+  return (
+    <section>
+      <div className="flex items-center gap-2 mb-3">
+        <ShieldBan className="w-4 h-4 text-slate-400" />
+        <h2 className="text-sm font-semibold text-white">Filtros de navegación</h2>
+      </div>
+      <div className="bg-[#1E293B] rounded-xl border border-white/5 divide-y divide-white/5">
+        {rows.map(r => (
+          <div key={r.device} className="px-4 py-3 flex flex-wrap items-start gap-x-4 gap-y-1">
+            <div className="flex-1 min-w-0">
+              <p className="text-sm font-medium text-white">{r.device}</p>
+              <p className="text-xs text-slate-400">Bloqueado: {r.items.join(' · ')}</p>
+            </div>
+            <div className="text-right shrink-0">
+              <p className="text-xs text-slate-300 tabular-nums">{fmt(r.today)} conexiones frenadas hoy</p>
+              <p className="text-[11px] text-slate-500 tabular-nums">{fmt(r.week)} en los últimos 7 días</p>
+            </div>
+          </div>
+        ))}
+      </div>
+      <p className="mt-2 text-[11px] text-slate-500">Cada intento de abrir una de estas aplicaciones genera varias conexiones: el número muestra la actividad frenada, no la cantidad de veces que se intentó.</p>
+    </section>
+  );
+}

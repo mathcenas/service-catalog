@@ -1,5 +1,5 @@
 # ==============================================================
-# mk-network-report.rsc  v1.3.3
+# mk-network-report.rsc  v1.4.0
 # Manda al portal Cenas IT cómo está armada la red del router:
 #   - redes LAN, WAN e IP pública (PPPoE / DHCP / IP Cloud)
 #   - nombre DDNS de IP Cloud
@@ -12,6 +12,8 @@
 #   - seguridad (1.3.0): servicios del router, VPN encendidas, puertos abiertos a Internet,
 #     bloqueo de fuerza bruta, netwatch y logs a disco. El portal lo compara con el estándar
 #     Cenas (ver mk-baseline.rsc) y abre un ticket si el firewall no bloquea lo que entra de Internet
+#   - bloqueos de navegación (1.4.0): reglas forward drop con comentario "Bloquear…"/"Cortar…" y cuánto
+#     frenaron; el portal del cliente los muestra por equipo
 # Si un túnel que este router debería mantener está caído, el reporte sale
 # en "failed" con el problema en "issues" y el portal abre un ticket.
 #
@@ -46,7 +48,7 @@
 :local wgDownMinutes 5
 # ─────────────────────────────────────────────────────────────
 
-:local scriptVersion "1.3.3"
+:local scriptVersion "1.4.0"
 :local issues [:toarray ""]
 
 # ── Redes (LAN / WAN) ─────────────────────────────────────────
@@ -376,6 +378,39 @@
 }
 :local adminUser ([:len [/user/find where name="admin" disabled=no]] > 0)
 
+# Bloqueos de navegación pedidos por el cliente (1.4.0): reglas forward drop/reject cuyo comentario empieza
+# con "Bloquear" o "Cortar" (ej. "Bloquear Spotify, YouTube y WhatsApp a .176"). Se manda el contador de
+# paquetes: el portal calcula cuánto se frenó por día con la diferencia entre reportes. Un reinicio del
+# router pone los contadores en 0 (el portal lo detecta). Nombre del equipo: el del DHCP, si lo tiene.
+:local blocks [:toarray ""]
+:foreach r in=[/ip/firewall/filter/find where chain=forward action~"^(drop|reject)$" comment~"^([Bb]loque|[Cc]ortar)"] do={
+  :if ([:len $blocks] < 40) do={
+    :local bCmt ""
+    :local bSrc ""
+    :local bSrcList ""
+    :local bMac ""
+    :local bDstList ""
+    :local bTls ""
+    :local bName ""
+    :do { :set bCmt [:tostr [/ip/firewall/filter/get $r comment]] } on-error={}
+    :do { :set bSrc [:tostr [/ip/firewall/filter/get $r src-address]] } on-error={}
+    :do { :set bSrcList [:tostr [/ip/firewall/filter/get $r src-address-list]] } on-error={}
+    :do { :set bMac [:tostr [/ip/firewall/filter/get $r src-mac-address]] } on-error={}
+    :do { :set bDstList [:tostr [/ip/firewall/filter/get $r dst-address-list]] } on-error={}
+    :do { :set bTls [:tostr [/ip/firewall/filter/get $r tls-host]] } on-error={}
+    :if ($bSrc != "") do={
+      :do {
+        :local ls [/ip/dhcp-server/lease/find where address=$bSrc]
+        :if ([:len $ls] > 0) do={
+          :do { :set bName [:tostr [/ip/dhcp-server/lease/get ($ls->0) comment]] } on-error={}
+          :if ($bName = "") do={ :do { :set bName [:tostr [/ip/dhcp-server/lease/get ($ls->0) host-name]] } on-error={} }
+        }
+      } on-error={}
+    }
+    :set ($blocks->[:len $blocks]) {"comment"=[:pick $bCmt 0 80]; "src"=$bSrc; "src_list"=$bSrcList; "src_mac"=$bMac; "device_name"=[:pick $bName 0 40]; "dst_list"=$bDstList; "tls_host"=$bTls; "packets"=[/ip/firewall/filter/get $r packets]; "bytes"=[/ip/firewall/filter/get $r bytes]; "disabled"=[/ip/firewall/filter/get $r disabled]}
+  }
+}
+
 :if (!$dropWan) do={
   :set ($issues->[:len $issues]) "Firewall: el router no descarta lo que entra desde Internet (falta o está deshabilitada la regla 'drop all not coming from LAN')"
 }
@@ -389,7 +424,7 @@
   :set message ([:len $issues] . " problema(s): " . [:pick ($issues->0) 0 150])
 }
 
-:local payload {"script_version"=$scriptVersion; "identity"=[/system/identity/get name]; "board"=[/system/resource/get board-name]; "routeros_version"=[/system/resource/get version]; "uptime"=[:tostr [/system/resource/get uptime]]; "public_ip"=$publicIp; "ddns_name"=$ddnsName; "lans"=$lans; "wans"=$wans; "wireguard"=$wgList; "ipsec_peers"=$ipsecPeers; "ipsec_policies"=$ipsecPolicies; "router_mac"=$routerMac; "report_interval_s"=$reportEvery; "hosts"=$hosts; "topology"={"devices"=$topoDevices; "edges"=$topoEdges}; "security"=$security; "issues"=$issues}
+:local payload {"script_version"=$scriptVersion; "identity"=[/system/identity/get name]; "board"=[/system/resource/get board-name]; "routeros_version"=[/system/resource/get version]; "uptime"=[:tostr [/system/resource/get uptime]]; "public_ip"=$publicIp; "ddns_name"=$ddnsName; "lans"=$lans; "wans"=$wans; "wireguard"=$wgList; "ipsec_peers"=$ipsecPeers; "ipsec_policies"=$ipsecPolicies; "router_mac"=$routerMac; "report_interval_s"=$reportEvery; "hosts"=$hosts; "topology"={"devices"=$topoDevices; "edges"=$topoEdges}; "security"=$security; "blocks"=$blocks; "issues"=$issues}
 :local body {"service_id"=$serviceId; "source"="mk-network"; "status"=$status; "message"=$message; "payload"=$payload}
 
 :local json ""
