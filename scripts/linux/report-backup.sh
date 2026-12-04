@@ -20,7 +20,7 @@
 #   success → lo demás
 # Con "OMV Daily" siempre en verde no se veía que Respaldo-C estaba al 100% (Cristar, 12/2026).
 # =============================================================
-SCRIPT_VERSION="1.1.0"
+SCRIPT_VERSION="1.2.0"
 
 source "${BACKUP_INGEST_ENV:-/etc/backup-ingest.env}"
 
@@ -78,14 +78,16 @@ STATUS="success"
 PROBLEMS=()
 case "$EXIT_CODE" in
   0) ;;
-  2) STATUS="warning"; PROBLEMS+=("rsnapshot terminó con advertencias (código 2)") ;;
-  *) STATUS="failed";  PROBLEMS+=("rsnapshot terminó con error (código $EXIT_CODE)") ;;
+  2) STATUS="warning"; PROBLEMS+=("la copia terminó con advertencias (código 2)") ;;
+  *) STATUS="failed";  PROBLEMS+=("la copia terminó con error (código $EXIT_CODE)") ;;
 esac
 
-# El snapshot tiene que existir y haberse actualizado en esta corrida (rsnapshot le cambia la fecha)
+# El snapshot tiene que existir y haberse actualizado en esta corrida (rsnapshot le cambia la fecha).
+# RB_LAST_RUN (epoch): hora real de la corrida sacada del log; se usa en lugar de la fecha de la carpeta
+# (rsync no la cambia) y como backed_up_at, para que reportar dos veces la misma corrida no la duplique.
 if [[ -z "$SNAPSHOT_DIR" || ! -d "$SNAPSHOT_DIR" ]]; then
   STATUS="failed"; PROBLEMS+=("no existe el snapshot ${SNAPSHOT_DIR:-(sin ruta)}")
-else
+elif [[ -z "$RB_LAST_RUN" ]]; then
   AGE_MIN=$(( ( $(date +%s) - $(stat -c %Y "$SNAPSHOT_DIR" 2>/dev/null || echo 0) ) / 60 ))
   if (( AGE_MIN > 360 )); then
     STATUS="failed"; PROBLEMS+=("el snapshot no se actualizó (última modificación hace $(( AGE_MIN / 60 )) h)")
@@ -110,7 +112,7 @@ fi
 
 FREE_TXT=""
 [[ -n "$DEST_FREE" ]] && FREE_TXT=" libre=$(numfmt --to=iec "$DEST_FREE" 2>/dev/null || echo "${DEST_FREE}B")"
-DETAILS="rsnapshot exit_code=$EXIT_CODE snapshot=$SNAPSHOT_DIR destino=${DEST_SRC:-?} uso=${DEST_PCT:-?}%${FREE_TXT}"
+DETAILS="exit_code=$EXIT_CODE snapshot=$SNAPSHOT_DIR destino=${DEST_SRC:-?} uso=${DEST_PCT:-?}%${FREE_TXT}"
 if (( ${#PROBLEMS[@]} )); then
   P="${PROBLEMS[0]}"; for x in "${PROBLEMS[@]:1}"; do P="$P; $x"; done
   DETAILS="$P | $DETAILS"
@@ -126,7 +128,7 @@ RESPONSE=$(curl -s --max-time 30 --retry 3 --retry-delay 5 -X POST "$INGEST_URL"
     \"job_name\": \"$(json_str "$JOB_NAME")\",
     \"status\": \"$STATUS\",
     \"size_bytes\": $SIZE_BYTES,
-    \"backed_up_at\": \"$(date -u +%Y-%m-%dT%H:%M:%SZ)\",
+    \"backed_up_at\": \"$(date -u -d "@${RB_LAST_RUN:-$(date +%s)}" +%Y-%m-%dT%H:%M:%SZ)\",
     ${EVERY_H:+\"expected_interval_hours\": $EVERY_H,}
     \"details\": \"$(json_str "$DETAILS")\",
     \"script_version\": \"$SCRIPT_VERSION\"
