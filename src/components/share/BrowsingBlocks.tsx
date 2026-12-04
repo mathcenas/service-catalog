@@ -10,7 +10,7 @@ type Block = {
   comment?: string; src?: string; src_list?: string; src_mac?: string; device_name?: string;
   dst_list?: string; tls_host?: string; packets?: number | string; disabled?: boolean | string;
 };
-type Beat = { service_id: string; received_at: string; payload: unknown };
+export type Beat = { service_id: string; received_at: string; payload: unknown };
 
 const num = (v: unknown) => Number(String(v ?? '0').replace(/[^\d]/g, '')) || 0;
 const off = (v: unknown) => v === true || v === 'true';
@@ -35,18 +35,33 @@ function frenado(series: { t: number; p: number }[], since: number) {
   return total;
 }
 
-export function BrowsingBlocks({ net }: { net: Beat[] }) {
+export type BlockRow = { device: string; items: string[]; today: number; week: number; days: { day: string; n: number }[] };
+
+// Por día (hora de Uruguay): cuánto se frenó, de los reportes de ese día
+function perDay(series: { t: number; p: number }[], days: string[]) {
+  const out = new Map(days.map(d => [d, 0]));
+  for (let i = 1; i < series.length; i++) {
+    const d = new Date(series[i].t).toLocaleDateString('en-CA', { timeZone: 'America/Montevideo' });
+    if (!out.has(d)) continue;
+    const diff = series[i].p - series[i - 1].p;
+    out.set(d, out.get(d)! + (diff >= 0 ? diff : series[i].p));
+  }
+  return out;
+}
+
+/** Bloqueos activos por equipo, con lo frenado hoy, en 7 días y por día (últimos 7) */
+export function summarizeBlocks(net: Beat[]): BlockRow[] {
   // Del más viejo al más nuevo, solo reportes que traen bloqueos
   const beats = net.filter(h => Array.isArray((h.payload as { blocks?: unknown } | null)?.blocks))
     .sort((a, b) => a.received_at.localeCompare(b.received_at));
-  if (!beats.length) return null;
+  if (!beats.length) return [];
   const latestByRouter = new Map<string, Beat>();
   for (const h of beats) latestByRouter.set(h.service_id, h);
 
   const now = Date.now();
   const dayStart = new Date(); dayStart.setHours(0, 0, 0, 0);
-  type Row = { device: string; items: string[]; today: number; week: number };
-  const byDevice = new Map<string, Row>();
+  const days = Array.from({ length: 7 }, (_, i) => new Date(now - (6 - i) * 86_400_000).toLocaleDateString('en-CA', { timeZone: 'America/Montevideo' }));
+  const byDevice = new Map<string, BlockRow & { perDay: Map<string, number> }>();
 
   for (const [routerId, last] of latestByRouter) {
     const blocks = ((last.payload as { blocks: Block[] }).blocks ?? []).filter(b => !off(b.disabled));
@@ -59,15 +74,21 @@ export function BrowsingBlocks({ net }: { net: Beat[] }) {
         const r = ((h.payload as { blocks: Block[] }).blocks ?? []).find(x => ruleKey(x) === ruleKey(b));
         return r ? { t: new Date(h.received_at).getTime(), p: num(r.packets) } : null;
       }).filter((x): x is { t: number; p: number } => x !== null);
-      const row = byDevice.get(key) ?? { device: ip && b.device_name ? `${b.device_name} (${ip})` : device, items: [], today: 0, week: 0 };
+      const row = byDevice.get(key) ?? { device: ip && b.device_name ? `${b.device_name} (${ip})` : device, items: [], today: 0, week: 0, days: [], perDay: new Map(days.map(d => [d, 0])) };
       const w = what(b.comment ?? '');
       if (w && !row.items.includes(w)) row.items.push(w);
       row.today += frenado(series, dayStart.getTime());
       row.week += frenado(series, now - 7 * 86_400_000);
+      for (const [d, n] of perDay(series, days)) row.perDay.set(d, (row.perDay.get(d) ?? 0) + n);
       byDevice.set(key, row);
     }
   }
-  const rows = [...byDevice.values()].filter(r => r.items.length);
+  return [...byDevice.values()].filter(r => r.items.length)
+    .map(({ perDay: pd, ...r }) => ({ ...r, days: days.map(d => ({ day: d, n: pd.get(d) ?? 0 })) }));
+}
+
+export function BrowsingBlocks({ net }: { net: Beat[] }) {
+  const rows = summarizeBlocks(net);
   if (!rows.length) return null;
   const fmt = (n: number) => n.toLocaleString('es-UY');
 

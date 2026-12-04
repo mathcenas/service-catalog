@@ -22,7 +22,6 @@ import { ReferencesSection } from '../components/share/ReferencesSection';
 import { appKind } from '../lib/appKinds';
 import { hardwareAlerts, type HardwareAlert } from '../lib/hardwareAlerts';
 import { groupBackupsForClient } from '../lib/backupGroups';
-import { BrowsingBlocks } from '../components/share/BrowsingBlocks';
 import { DiskDiagram, hasDiskData } from '../components/share/DiskDiagram';
 
 type Props = { token: string };
@@ -403,7 +402,7 @@ export function SharePage({ token }: Props) {
         </nav>
 
         <main className="max-w-5xl mx-auto px-4 py-6">
-          {section === 'overview' && <OverviewSection services={activeServices} roadmap={roadmap} changes={changes} getTypeName={getTypeName} backups={backups} uptimeEvents={uptimeEvents} supportHours={supportHours} systemHeartbeats={systemHeartbeats} vpnHeartbeats={vpnHeartbeats} cpuWatch={cpuWatch} clientApps={clientApps} licenses={licenses} riskFlags={client?.risk_flags ?? []} incidents={incidents} netHeartbeats={netHeartbeats} />}
+          {section === 'overview' && <OverviewSection services={activeServices} roadmap={roadmap} changes={changes} getTypeName={getTypeName} backups={backups} uptimeEvents={uptimeEvents} supportHours={supportHours} systemHeartbeats={systemHeartbeats} vpnHeartbeats={vpnHeartbeats} cpuWatch={cpuWatch} clientApps={clientApps} licenses={licenses} riskFlags={client?.risk_flags ?? []} incidents={incidents} />}
           {section === 'services' && <ServiceCatalog services={services} projects={projects} getTypeName={getTypeName} getProjectName={getProjectName} expandedService={expandedService} setExpandedService={setExpandedService} heartbeats={heartbeats} backups={backups} systemHeartbeats={systemHeartbeats} netHeartbeats={netHeartbeats} />}
           {section === 'licenses' && <LicensesSection licenses={licenses} services={services} />}
           {section === ('tickets' as Section) && <TicketsSection items={roadmap.filter(r => r.category === 'problem' || r.category === 'change_request')} updates={roadmapUpdates} />}
@@ -509,11 +508,11 @@ const RISK_FLAG_LABELS: Record<string, string> = {
   no_bco_plan:         'Sin plan de BCO documentado',
 };
 
-function OverviewSection({ services, roadmap, changes, getTypeName, backups, uptimeEvents, supportHours, systemHeartbeats, vpnHeartbeats, cpuWatch, clientApps, licenses, riskFlags, incidents, netHeartbeats = [] }: {
+function OverviewSection({ services, roadmap, changes, getTypeName, backups, uptimeEvents, supportHours, systemHeartbeats, vpnHeartbeats, cpuWatch, clientApps, licenses, riskFlags, incidents }: {
   services: Service[]; roadmap: RoadmapItem[]; changes: ServiceChange[]; getTypeName: (id: string) => string;
   backups: ServiceBackup[]; uptimeEvents: UptimeEvent[]; supportHours: SupportHour[];
   systemHeartbeats: ServiceHeartbeat[]; vpnHeartbeats: ServiceHeartbeat[]; cpuWatch: ServiceHeartbeat[]; clientApps: ClientApp[]; licenses: ClientLicense[];
-  riskFlags: string[]; incidents: ServiceIncident[]; netHeartbeats?: ServiceHeartbeat[];
+  riskFlags: string[]; incidents: ServiceIncident[];
 }) {
   const upcoming = roadmap.filter(r => r.status !== 'Released');
   const recentChanges = changes.slice(0, 3);
@@ -570,7 +569,6 @@ function OverviewSection({ services, roadmap, changes, getTypeName, backups, upt
 
       <BackupStatus services={services} backups={backups} kopiaDest={kopiaDestinations(services, systemHeartbeats, vpnHeartbeats)} />
       <UptimeStatus services={services} uptimeEvents={uptimeEvents} />
-      <BrowsingBlocks net={netHeartbeats} />
 
       <IncidentPanel incidents={incidents} />
 
