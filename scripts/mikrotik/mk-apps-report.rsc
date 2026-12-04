@@ -1,5 +1,5 @@
 # ==============================================================
-# mk-apps-report.rsc  v1.2.0
+# mk-apps-report.rsc  v1.3.0
 # Cada 5 minutos: qué apps intentó usar UN equipo de la red (por sus consultas DNS) y cuáles se le
 # bloquearon. Lo muestra la página del cliente /filtros/<token> (Cenas IT).
 #
@@ -52,7 +52,7 @@
 :local ignore "login.live.com,login.microsoftonline.com,ecs.office.com,messaging.engagement.office.com,officeclient.microsoft.com,events.data.microsoft.com,licensing.m365.svc.cloud.microsoft,roaming.svc.cloud.microsoft,data.microsoft.com,windowsupdate.com,msn.com,bing.com"
 # ──────────────────────────────────────────────────────────────
 
-:local scriptVersion "1.2.0"
+:local scriptVersion "1.3.0"
 :global cenasAppsLastId
 :global cenasAppsDry
 :if ([:typeof $cenasAppsLastId] != "num") do={ :set cenasAppsLastId 0 }
@@ -81,16 +81,36 @@
 # comentario nombra la app ("Bloquear WhatsApp a .176", reglas por tls-host). Así no hace falta que cada
 # dominio esté también en la address list.
 :local blockedApps ""
+# Sitios bloqueados por tls-host que no están en $apps (1.3.0): palabra del tls-host → nombre del comentario.
+#   tls-host="*elobservador*" + comentario "Bloquear El Observador a .176" → dominios con "elobservador" = "El Observador"
+:local tlsSites [:toarray ""]
 :foreach r in=[/ip/firewall/filter/find where chain=forward disabled=no comment~"^[Bb]loque"] do={
   :local act [:tostr [/ip/firewall/filter/get $r action]]
   :local rSrc ""
   :do { :set rSrc [:tostr [/ip/firewall/filter/get $r src-address]] } on-error={}
   :if (($act = "drop" || $act = "reject") && ($rSrc = "" || $rSrc = $device)) do={
     :local rc [:tostr [/ip/firewall/filter/get $r comment]]
+    :local named false
     :foreach name,suffixes in=$apps do={
-      :if ([:typeof [:find $rc $name]] = "num" && [:typeof [:find $blockedApps ("|" . $name . "|")]] != "num") do={
-        :set blockedApps ($blockedApps . "|" . $name . "|")
+      :if ([:typeof [:find $rc $name]] = "num") do={
+        :set named true
+        :if ([:typeof [:find $blockedApps ("|" . $name . "|")]] != "num") do={ :set blockedApps ($blockedApps . "|" . $name . "|") }
       }
+    }
+    # Regla por tls-host de un sitio que no está en $apps: la palabra del tls-host y el nombre del comentario
+    :local th ""
+    :do { :set th [:tostr [/ip/firewall/filter/get $r tls-host]] } on-error={}
+    :if (!$named && $th != "") do={
+      :local kw ""
+      :for i from=0 to=([:len $th] - 1) do={ :local ch [:pick $th $i ($i + 1)]; :if ($ch != "*") do={ :set kw ($kw . $ch) } }
+      # "Bloquear El Observador TLS .176" / "Bloquear El Observador a .176" → "El Observador"
+      :local nm $rc
+      :if ([:pick $nm 0 9] = "Bloquear " || [:pick $nm 0 9] = "bloquear ") do={ :set nm [:pick $nm 9 [:len $nm]] }
+      :foreach cut in={" TLS"; " a ."; " a 1"; " al "; " para "} do={
+        :local ci [:find $nm $cut]
+        :if ([:typeof $ci] = "num") do={ :set nm [:pick $nm 0 $ci] }
+      }
+      :if ([:len $kw] >= 4 && $nm != "") do={ :set ($tlsSites->$kw) $nm }
     }
   }
 }
@@ -140,6 +160,10 @@
             :if ($bname = "") do={ :set bname $bc }
             :if ($bname = "") do={ :set bname "Otro sitio bloqueado" }
           }
+        }
+        # ¿O el dominio contiene la palabra de una regla por tls-host? ("www.elobservador.com.uy")
+        :if ($bname = "") do={
+          :foreach kw,nm in=$tlsSites do={ :if ($bname = "" && [:typeof [:find $dom $kw]] = "num") do={ :set bname $nm } }
         }
         # ¿O la app tiene una regla de bloqueo por nombre (tls-host)?
         :if ($bname = "") do={
