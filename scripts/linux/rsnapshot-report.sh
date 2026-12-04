@@ -20,7 +20,8 @@
 # También reporta los trabajos de Rsync de OMV (Servicios → Rsync, /var/lib/openmediavault/cron.d/rsync-*):
 # el script de OMV termina siempre con exit 0, así que el resultado sale de su --log-file
 # (rsync deja "sent … bytes" al terminar bien y "rsync error: … (code N)" si falla). Se reportan como
-# "Sync · <origen> → <recurso>" con frecuencia RSYNC_EVERY_H (12 h por defecto).
+# "Clon · <origen> → <recurso>" con frecuencia RSYNC_EVERY_H (12 h por defecto). Es un clonado (deja el
+# destino igual al origen, sin versiones anteriores), no un respaldo: el nombre lo distingue en el portal.
 #
 # Antes se reportaba con un código 0 fijo a una hora fija: el portal mostraba OK aunque la copia
 # fallara o no corriera (Cristar, 12/2026).
@@ -28,7 +29,7 @@
 # Uso: rsnapshot-report.sh [intervalo]     (por defecto daily; también weekly, monthly…)
 #      RSNAP_DRY_RUN=1 rsnapshot-report.sh  → muestra lo que reportaría, sin mandar nada
 # =============================================================
-SCRIPT_VERSION="1.1.0"
+SCRIPT_VERSION="1.2.0"
 
 INTERVAL="${1:-daily}"
 CONF_DIR="${RSNAP_CONF_DIR:-/var/lib/openmediavault/rsnapshot.d}"
@@ -124,7 +125,7 @@ for job_file in "$RSYNC_DIR"/rsync-*; do
   mapfile -t paths < <(echo "$line" | grep -o '"[^"]*"' | tr -d '"' | grep '^/')
   (( ${#paths[@]} >= 2 )) || continue
   rsrc="${paths[-2]}"; rdst="${paths[-1]}"
-  job="Sync · $(short_source "$rsrc")"
+  job="Clon · $(short_source "$rsrc")"
   code=1; note="sin log de rsync (--log-file) para este trabajo"; run_at=""
   if [[ -n "$rlog" && -r "$rlog" ]]; then
     # Si varios trabajos comparten el log, se toma la última corrida que terminó (con su pid)

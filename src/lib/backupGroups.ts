@@ -2,11 +2,12 @@
 // equipo de destino y frecuencia. Se configura en services.specifications.backup_groups:
 //   [{ "label": "Copia en el servidor (.135)", "match": "→ (Mayo2025|RespaldoD)$" }, …]
 // "match" es una expresión regular sobre el nombre del trabajo; la frecuencia sale del comienzo del nombre
-// (Daily/Sync → Diario, Weekly → Semanal…). Cada fila toma, por día, el peor estado de sus trabajos y la
+// (Daily → Diario, Weekly → Semanal…). Un clonado (Clon/Sync: el destino queda igual al origen, sin versiones)
+// no es un respaldo: va en su propia fila, sin frecuencia en el nombre (el label ya dice que es un clon). Cada fila toma, por día, el peor estado de sus trabajos y la
 // copia más vieja: si un trabajo falla o se atrasa, la fila lo muestra aunque los demás estén bien.
 type BackupGroup = { label: string; match: string };
 const FREQ_LABEL: [RegExp, string][] = [
-  [/^(hourly)\b/i, 'Cada hora'], [/^(daily|sync|diari)/i, 'Diario'], [/^(weekly|seman)/i, 'Semanal'],
+  [/^(clon|sync)/i, ''], [/^(hourly)\b/i, 'Cada hora'], [/^(daily|diari)/i, 'Diario'], [/^(weekly|seman)/i, 'Semanal'],
   [/^(monthly|mensu)/i, 'Mensual'], [/^(yearly|anual)/i, 'Anual'],
 ];
 const STATUS_RANK: Record<string, number> = { failed: 3, error: 3, warning: 2, success: 1 };
@@ -25,8 +26,8 @@ export function groupBackupsForClient<T extends BackupRow>(service: { id: string
     const name = b.job_name ?? '';
     const rule = rules.find(r => r.re.test(name));
     const freq = FREQ_LABEL.find(([re]) => re.test(name))?.[1];
-    if (!rule || !freq) { out.push(b); continue; }
-    const key = `${rule.label} · ${freq}`;
+    if (!rule || freq === undefined) { out.push(b); continue; }
+    const key = freq ? `${rule.label} · ${freq}` : rule.label;
     const day = new Date(b.backed_up_at).toLocaleDateString('en-CA', { timeZone: 'America/Montevideo' });
     if (!buckets.has(key)) buckets.set(key, new Map());
     const byDay = buckets.get(key)!;
