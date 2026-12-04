@@ -7,7 +7,7 @@ import { summarizeBlocks, type Beat } from '../components/share/BrowsingBlocks';
 // que ven varias personas. Los datos vienen de la función browsing-report (mk-apps-report.rsc cada 5 min):
 // solo nombres de apps, nunca dominios ni el resto de la navegación.
 
-type AppStat = { app: string; today: number; week: number; last: string | null; days: { day: string; n: number }[] };
+type AppStat = { app: string; today: number; week: number; last: string | null; days: { day: string; n: number }[]; first_today?: string | null; last_today?: string | null; active_days?: number };
 type Device = { device: string; name: string; last_report: string; blocked: AppStat[]; allowed: AppStat[] };
 type Data = { client: string | null; label: string | null; days: string[]; devices: Device[]; beats: Beat[] };
 
@@ -15,8 +15,9 @@ const SUPABASE_URL = import.meta.env.VITE_SUPABASE_URL as string;
 const fmt = (n: number) => n.toLocaleString('es-UY');
 const dayLabel = (iso: string) => new Date(`${iso}T12:00:00`).toLocaleDateString('es-UY', { weekday: 'short', day: 'numeric' });
 const veces = (n: number) => `${fmt(n)} ${n === 1 ? 'vez' : 'veces'}`;
-// minutos de uso → "2 h 15 min" / "40 min"
-const dur = (m: number) => m < 60 ? `${m} min` : `${Math.floor(m / 60)} h${m % 60 ? ` ${m % 60} min` : ''}`;
+// Uso: por DNS no se puede medir el tiempo (el equipo guarda las respuestas y deja de consultar mientras la
+// app está abierta), así que se muestra cuándo se usó: "de 09:10 a 12:16" y en cuántos días de la semana.
+const span = (a: AppStat) => !a.first_today ? 'Sin uso hoy' : a.first_today === a.last_today ? `En uso hoy a las ${a.first_today}` : `En uso hoy, de ${a.first_today} a ${a.last_today}`;
 // "2026-12-04 11:42" → "hoy 11:42" / "ayer 18:05" / "lun 1 18:05"
 function when(stamp: string | null, today: string, yesterday: string) {
   if (!stamp) return '';
@@ -118,10 +119,10 @@ export function BrowsingReportPage({ token }: { token: string }) {
                     <li key={a.app} className="py-2.5 flex flex-wrap items-center gap-x-4 gap-y-1">
                       <div className="flex-1 min-w-[10rem]">
                         <p className="text-sm font-medium text-white">{a.app}</p>
-                        <p className="text-xs text-slate-400">{a.today ? `${dur(a.today)} de uso hoy` : 'Sin uso hoy'}</p>
+                        <p className="text-xs text-slate-400">{span(a)}</p>
                       </div>
                       <div className="flex items-center gap-3">
-                        <span className="text-xs text-slate-400 tabular-nums w-24 text-right">{dur(a.week)} en 7 días</span>
+                        <span className="text-xs text-slate-400 tabular-nums w-24 text-right">{a.active_days ?? 0} de 7 días</span>
                         <Bars days={a.days} tone="ok" />
                       </div>
                     </li>
@@ -146,9 +147,9 @@ export function BrowsingReportPage({ token }: { token: string }) {
 
         {data && data.devices.length > 0 && (
           <p className="text-xs text-slate-500 leading-relaxed">
-            Cada intento cuenta una vez por minuto, aunque la app reintente varias veces en ese minuto. El tiempo de uso
-            son los minutos en que la app estuvo activa. Solo se registran las apps de esta lista: el resto de la navegación
-            no se guarda. Se actualiza cada 5 minutos.
+            Cada intento cuenta una vez por minuto, aunque la app reintente varias veces en ese minuto. Para las apps de
+            trabajo se muestra el horario en que hubo actividad, no el tiempo exacto de uso. Solo se registran las apps de
+            esta lista: el resto de la navegación no se guarda. Se actualiza cada 5 minutos.
           </p>
         )}
         <p className="text-slate-600 text-xs pt-4">Cenas IT Solutions — cenas.uy</p>

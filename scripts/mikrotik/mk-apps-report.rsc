@@ -1,5 +1,5 @@
 # ==============================================================
-# mk-apps-report.rsc  v1.0.0
+# mk-apps-report.rsc  v1.1.0
 # Cada 5 minutos: qué apps intentó usar UN equipo de la red (por sus consultas DNS) y cuáles se le
 # bloquearon. Lo muestra la página del cliente /filtros/<token> (Cenas IT).
 #
@@ -34,17 +34,22 @@
 :local blockList "BLOQUEO_APPS"
 :local logBuffer "dnsapps"
 # Apps que se nombran: nombre = terminaciones de dominio separadas por coma. Lo que no esté acá no se cuenta.
+# Para las de trabajo van solo dominios que se consultan al USAR la app (correo, archivos, Teams), no los de
+# inicio de sesión ni telemetría, que Windows y Office consultan solos en segundo plano.
 :local apps {
   "YouTube"="youtube.com,googlevideo.com,ytimg.com,youtu.be,youtube-nocookie.com,yt3.ggpht.com";
   "Spotify"="spotify.com,scdn.co,spotifycdn.com,spotify.design";
   "WhatsApp"="whatsapp.com,whatsapp.net,wa.me";
-  "Microsoft 365"="office.com,office.net,office365.com,microsoft365.com,outlook.com,live.com,sharepoint.com,onedrive.com,microsoftonline.com,teams.microsoft.com,skype.com";
+  "Microsoft 365"="outlook.office.com,outlook.office365.com,outlook.live.com,substrate.office.com,sharepoint.com,onedrive.com,onedrive.live.com,officeapps.live.com,teams.microsoft.com,teams.cloud.microsoft,teams.live.com,cloud.microsoft,www.office.com,m365.cloud.microsoft,microsoft365.com";
   "Zoho"="zoho.com,zohocdn.com,zohomail.com,zohostatic.com";
   "Gmail"="gmail.com,mail.google.com"
 }
+# Ruido de fondo que nunca cuenta como uso (se revisa antes que $apps): inicio de sesión, telemetría,
+# configuración, actualizaciones
+:local ignore "login.live.com,login.microsoftonline.com,ecs.office.com,messaging.engagement.office.com,officeclient.microsoft.com,events.data.microsoft.com,licensing.m365.svc.cloud.microsoft,roaming.svc.cloud.microsoft,data.microsoft.com,windowsupdate.com,msn.com,bing.com"
 # ──────────────────────────────────────────────────────────────
 
-:local scriptVersion "1.0.0"
+:local scriptVersion "1.1.0"
 :global cenasAppsLastId
 :global cenasAppsDry
 :if ([:typeof $cenasAppsLastId] != "num") do={ :set cenasAppsLastId 0 }
@@ -119,7 +124,10 @@
           :if ([:typeof ($seenBlocked->$bname)] = "nothing") do={ :set ($seenBlocked->$bname) "" }
           :if ([:typeof [:find ($seenBlocked->$bname) $hhmm]] != "num") do={ :set ($seenBlocked->$bname) (($seenBlocked->$bname) . $hhmm . ",") }
         } else={
-          :local aname [$appOf d=$dom apps=$apps endsWith=$endsWith]
+          :local aname ""
+          :local noise false
+          :foreach ig in=[:toarray $ignore] do={ :if ([$endsWith d=$dom s=$ig]) do={ :set noise true } }
+          :if (!$noise) do={ :set aname [$appOf d=$dom apps=$apps endsWith=$endsWith] }
           :if ($aname != "") do={
             :if ([:typeof ($seenAllowed->$aname)] = "nothing") do={ :set ($seenAllowed->$aname) "" }
             :if ([:typeof [:find ($seenAllowed->$aname) $hhmm]] != "num") do={ :set ($seenAllowed->$aname) (($seenAllowed->$aname) . $hhmm . ",") }
@@ -143,7 +151,7 @@
 
 :if ($cenasAppsDry = true) do={
   # Prueba: muestra lo que mandaría y no avanza el puntero (la próxima corrida vuelve a leer lo mismo)
-  :put ("Consultas del equipo leídas: " . $lines)
+  :put ("Consultas del equipo leidas: " . $lines)
   :put [:serialize to=json value=$payload]
 } else={
   :do {
