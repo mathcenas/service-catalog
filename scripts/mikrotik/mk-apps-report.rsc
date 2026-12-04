@@ -1,5 +1,5 @@
 # ==============================================================
-# mk-apps-report.rsc  v1.1.0
+# mk-apps-report.rsc  v1.2.0
 # Cada 5 minutos: qué apps intentó usar UN equipo de la red (por sus consultas DNS) y cuáles se le
 # bloquearon. Lo muestra la página del cliente /filtros/<token> (Cenas IT).
 #
@@ -44,12 +44,15 @@
   "Zoho"="zoho.com,zohocdn.com,zohomail.com,zohostatic.com";
   "Gmail"="gmail.com,mail.google.com"
 }
+# Apps de trabajo: las únicas que se muestran "en uso". Las demás de $apps (YouTube, Spotify, WhatsApp…) solo
+# aparecen si están bloqueadas: nunca como "en uso", aunque una regla se desactive.
+:local workApps "Microsoft 365,Zoho,Gmail"
 # Ruido de fondo que nunca cuenta como uso (se revisa antes que $apps): inicio de sesión, telemetría,
 # configuración, actualizaciones
 :local ignore "login.live.com,login.microsoftonline.com,ecs.office.com,messaging.engagement.office.com,officeclient.microsoft.com,events.data.microsoft.com,licensing.m365.svc.cloud.microsoft,roaming.svc.cloud.microsoft,data.microsoft.com,windowsupdate.com,msn.com,bing.com"
 # ──────────────────────────────────────────────────────────────
 
-:local scriptVersion "1.1.0"
+:local scriptVersion "1.2.0"
 :global cenasAppsLastId
 :global cenasAppsDry
 :if ([:typeof $cenasAppsLastId] != "num") do={ :set cenasAppsLastId 0 }
@@ -72,6 +75,24 @@
   :do { :set c [:tostr [/ip/firewall/address-list/get $e comment]] } on-error={}
   :if ([:pick $a 0 2] = "*.") do={ :set a [:pick $a 2 [:len $a]] }
   :if ([:len [:toip $a]] = 0) do={ :set ($blocked->$a) $c }
+}
+
+# Apps bloqueadas por regla: una regla forward drop/reject activa de este equipo (o de toda la red) cuyo
+# comentario nombra la app ("Bloquear WhatsApp a .176", reglas por tls-host). Así no hace falta que cada
+# dominio esté también en la address list.
+:local blockedApps ""
+:foreach r in=[/ip/firewall/filter/find where chain=forward disabled=no comment~"^[Bb]loque"] do={
+  :local act [:tostr [/ip/firewall/filter/get $r action]]
+  :local rSrc ""
+  :do { :set rSrc [:tostr [/ip/firewall/filter/get $r src-address]] } on-error={}
+  :if (($act = "drop" || $act = "reject") && ($rSrc = "" || $rSrc = $device)) do={
+    :local rc [:tostr [/ip/firewall/filter/get $r comment]]
+    :foreach name,suffixes in=$apps do={
+      :if ([:typeof [:find $rc $name]] = "num" && [:typeof [:find $blockedApps ("|" . $name . "|")]] != "num") do={
+        :set blockedApps ($blockedApps . "|" . $name . "|")
+      }
+    }
+  }
 }
 
 # Nombre de app de un dominio ("" si no está en la lista)
@@ -120,6 +141,11 @@
             :if ($bname = "") do={ :set bname "Otro sitio bloqueado" }
           }
         }
+        # ¿O la app tiene una regla de bloqueo por nombre (tls-host)?
+        :if ($bname = "") do={
+          :local an [$appOf d=$dom apps=$apps endsWith=$endsWith]
+          :if ($an != "" && [:typeof [:find $blockedApps ("|" . $an . "|")]] = "num") do={ :set bname $an }
+        }
         :if ($bname != "") do={
           :if ([:typeof ($seenBlocked->$bname)] = "nothing") do={ :set ($seenBlocked->$bname) "" }
           :if ([:typeof [:find ($seenBlocked->$bname) $hhmm]] != "num") do={ :set ($seenBlocked->$bname) (($seenBlocked->$bname) . $hhmm . ",") }
@@ -128,6 +154,8 @@
           :local noise false
           :foreach ig in=[:toarray $ignore] do={ :if ([$endsWith d=$dom s=$ig]) do={ :set noise true } }
           :if (!$noise) do={ :set aname [$appOf d=$dom apps=$apps endsWith=$endsWith] }
+          # Solo las apps de trabajo se muestran "en uso"
+          :if ($aname != "" && [:typeof [:find ("," . $workApps . ",") ("," . $aname . ",")]] != "num") do={ :set aname "" }
           :if ($aname != "") do={
             :if ([:typeof ($seenAllowed->$aname)] = "nothing") do={ :set ($seenAllowed->$aname) "" }
             :if ([:typeof [:find ($seenAllowed->$aname) $hhmm]] != "num") do={ :set ($seenAllowed->$aname) (($seenAllowed->$aname) . $hhmm . ",") }
