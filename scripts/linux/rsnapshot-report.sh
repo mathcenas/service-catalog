@@ -9,6 +9,8 @@
 #
 # CRON (crontab -e de root): cada 6 h (cada corrida se reporta una sola vez: va con su hora del log)
 #   15 */6 * * * /usr/local/bin/rsnapshot-report.sh >> /var/log/rsnapshot-report.log 2>&1
+#   30 9 * * 1   /usr/local/bin/rsnapshot-report.sh weekly >> /var/log/rsnapshot-report.log 2>&1
+#   (el semanal de OMV corre los lunes a las 03:00; el portal del cliente muestra diario y semanal)
 #
 # Qué hace: recorre /var/lib/openmediavault/rsnapshot.d/*.conf (un archivo por trabajo del plugin),
 # busca en el log de rsnapshot cómo terminó la última corrida "daily" de ese trabajo y la reporta con
