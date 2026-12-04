@@ -77,7 +77,9 @@ Deno.serve(async (req: Request) => {
   }
   const summarize = (m: Map<string, AppAgg>) => [...m.values()].map(a => {
     const per = days.map(day => ({ day, n: a.minutes.get(day)?.size ?? 0 }));
-    return { app: a.app, today: a.minutes.get(today)?.size ?? 0, week: per.reduce((n, x) => n + x.n, 0), last: a.last, days: per };
+    const todayMins = [...(a.minutes.get(today) ?? [])].sort();
+    return { app: a.app, today: todayMins.length, week: per.reduce((n, x) => n + x.n, 0), last: a.last, days: per,
+      first_today: todayMins[0] ?? null, last_today: todayMins.at(-1) ?? null, active_days: per.filter(x => x.n > 0).length };
   }).filter(a => a.week > 0).sort((x, y) => y.week - x.week);
   const devices = [...devs.values()].map(d => ({
     device: d.device, name: d.name, last_report: d.lastReport, blocked: summarize(d.blocked), allowed: summarize(d.allowed),
