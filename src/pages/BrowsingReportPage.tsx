@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { CheckCircle2, ShieldBan } from 'lucide-react';
+import { ArrowRight, CheckCircle2, LayoutDashboard, ShieldBan } from 'lucide-react';
 import { summarizeBlocks, type Beat } from '../components/share/BrowsingBlocks';
 
 // /filtros/<token>: página propia de un cliente con las apps que se le bloquean a cada equipo (y cuántas
@@ -9,7 +9,7 @@ import { summarizeBlocks, type Beat } from '../components/share/BrowsingBlocks';
 
 type AppStat = { app: string; today: number; week: number; last: string | null; days: { day: string; n: number }[]; first_today?: string | null; last_today?: string | null; active_days?: number };
 type Device = { device: string; name: string; last_report: string; blocked: AppStat[]; allowed: AppStat[] };
-type Data = { client: string | null; label: string | null; days: string[]; devices: Device[]; beats: Beat[] };
+type Data = { client: string | null; label: string | null; share_path?: string | null; days: string[]; devices: Device[]; beats: Beat[] };
 
 const SUPABASE_URL = import.meta.env.VITE_SUPABASE_URL as string;
 const fmt = (n: number) => n.toLocaleString('es-UY');
@@ -151,6 +151,17 @@ export function BrowsingReportPage({ token }: { token: string }) {
             trabajo se muestra el horario en que hubo actividad, no el tiempo exacto de uso. Solo se registran las apps de
             esta lista: el resto de la navegación no se guarda. Se actualiza cada 5 minutos.
           </p>
+        )}
+        {data?.share_path && (
+          <a href={data.share_path}
+            className="flex items-center gap-3 bg-[#1E293B] hover:bg-[#243349] rounded-xl border border-white/5 p-4 transition-colors group">
+            <LayoutDashboard className="w-5 h-5 text-[#06B6D4] shrink-0" aria-hidden="true" />
+            <div className="flex-1 min-w-0">
+              <p className="text-sm font-medium text-white">Podés ver tu infraestructura actual acá</p>
+              <p className="text-xs text-slate-400">Servidores, respaldos, red y el estado de cada servicio, en tu portal de Cenas IT.</p>
+            </div>
+            <ArrowRight className="w-4 h-4 text-slate-400 group-hover:text-[#06B6D4] shrink-0" aria-hidden="true" />
+          </a>
         )}
         <p className="text-slate-600 text-xs pt-4">Cenas IT Solutions — cenas.uy</p>
       </div>
