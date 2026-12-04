@@ -1,5 +1,5 @@
 # ==============================================================
-# mk-network-report.rsc  v1.4.1
+# mk-network-report.rsc  v1.4.2
 # Manda al portal Cenas IT cómo está armada la red del router:
 #   - redes LAN, WAN e IP pública (PPPoE / DHCP / IP Cloud)
 #   - nombre DDNS de IP Cloud
@@ -48,7 +48,7 @@
 :local wgDownMinutes 5
 # ─────────────────────────────────────────────────────────────
 
-:local scriptVersion "1.4.1"
+:local scriptVersion "1.4.2"
 :local issues [:toarray ""]
 
 # ── Redes (LAN / WAN) ─────────────────────────────────────────
@@ -409,7 +409,22 @@
         }
       } on-error={}
     }
-    :set ($blocks->[:len $blocks]) {"comment"=[:pick $bCmt 0 80]; "src"=$bSrc; "src_list"=$bSrcList; "src_mac"=$bMac; "device_name"=[:pick $bName 0 40]; "dst_list"=$bDstList; "tls_host"=$bTls; "packets"=[/ip/firewall/filter/get $r packets]; "bytes"=[/ip/firewall/filter/get $r bytes]; "disabled"=[/ip/firewall/filter/get $r disabled]}
+    # Sitios de la address list de destino: solo las entradas cargadas a mano (dominios o IP), no las
+    # dinámicas que el router agrega al resolver un dominio. Así un sitio nuevo en la lista aparece solo.
+    :local bSites [:toarray ""]
+    :if ($bDstList != "") do={
+      :do {
+        :foreach e in=[/ip/firewall/address-list/find where list=$bDstList dynamic=no disabled=no] do={
+          :if ([:len $bSites] < 40) do={
+            :local eAddr [:tostr [/ip/firewall/address-list/get $e address]]
+            :local eCmt ""
+            :do { :set eCmt [:tostr [/ip/firewall/address-list/get $e comment]] } on-error={}
+            :set ($bSites->[:len $bSites]) {"address"=$eAddr; "comment"=[:pick $eCmt 0 40]}
+          }
+        }
+      } on-error={}
+    }
+    :set ($blocks->[:len $blocks]) {"comment"=[:pick $bCmt 0 80]; "sites"=$bSites; "src"=$bSrc; "src_list"=$bSrcList; "src_mac"=$bMac; "device_name"=[:pick $bName 0 40]; "dst_list"=$bDstList; "tls_host"=$bTls; "packets"=[/ip/firewall/filter/get $r packets]; "bytes"=[/ip/firewall/filter/get $r bytes]; "disabled"=[/ip/firewall/filter/get $r disabled]}
   }
 }
 

@@ -9,6 +9,7 @@ import { ShieldBan } from 'lucide-react';
 type Block = {
   comment?: string; src?: string; src_list?: string; src_mac?: string; device_name?: string;
   dst_list?: string; tls_host?: string; packets?: number | string; disabled?: boolean | string;
+  sites?: { address?: string; comment?: string }[];   // entradas fijas de la address list de destino (1.4.2+)
 };
 export type Beat = { service_id: string; received_at: string; payload: unknown };
 
@@ -35,7 +36,10 @@ function frenado(series: { t: number; p: number }[], since: number) {
   return total;
 }
 
-export type BlockRow = { device: string; items: string[]; today: number; week: number; days: { day: string; n: number }[] };
+export type BlockRow = { device: string; items: string[]; sites: string[]; today: number; week: number; days: { day: string; n: number }[] };
+
+// "youtube.com" / "*.spotify.com" / comentario de la entrada si tiene ("WhatsApp Web")
+const siteName = (x: { address?: string; comment?: string }) => (x.comment?.trim() || String(x.address ?? '').replace(/^\*\./, '')).trim();
 
 // Por día (hora de Uruguay): cuánto se frenó, de los reportes de ese día
 function perDay(series: { t: number; p: number }[], days: string[]) {
@@ -74,9 +78,13 @@ export function summarizeBlocks(net: Beat[]): BlockRow[] {
         const r = ((h.payload as { blocks: Block[] }).blocks ?? []).find(x => ruleKey(x) === ruleKey(b));
         return r ? { t: new Date(h.received_at).getTime(), p: num(r.packets) } : null;
       }).filter((x): x is { t: number; p: number } => x !== null);
-      const row = byDevice.get(key) ?? { device: ip && b.device_name ? `${b.device_name} (${ip})` : device, items: [], today: 0, week: 0, days: [], perDay: new Map(days.map(d => [d, 0])) };
+      const row = byDevice.get(key) ?? { device: ip && b.device_name ? `${b.device_name} (${ip})` : device, items: [], sites: [], today: 0, week: 0, days: [], perDay: new Map(days.map(d => [d, 0])) };
       const w = what(b.comment ?? '');
       if (w && !row.items.includes(w)) row.items.push(w);
+      // Sitios: los de la address list (sin las IP sueltas, que no le dicen nada al cliente) y el tls-host
+      const found = [...(b.sites ?? []).filter(x => x.comment || !/^[\d./:]+$/.test(String(x.address ?? ''))).map(siteName),
+        ...(b.tls_host ? [siteName({ address: b.tls_host })] : [])];
+      for (const n of found) if (n && !row.sites.includes(n)) row.sites.push(n);
       row.today += frenado(series, dayStart.getTime());
       row.week += frenado(series, now - 7 * 86_400_000);
       for (const [d, n] of perDay(series, days)) row.perDay.set(d, (row.perDay.get(d) ?? 0) + n);
