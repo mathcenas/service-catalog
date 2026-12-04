@@ -20,7 +20,16 @@
 #   success → lo demás
 # Con "OMV Daily" siempre en verde no se veía que Respaldo-C estaba al 100% (Cristar, 12/2026).
 # =============================================================
-SCRIPT_VERSION="1.2.0"
+SCRIPT_VERSION="1.2.1"
+
+# Sin los tres datos no se manda nada: corrido a mano sin argumentos reportaba "unknown → fallido"
+# y abría un ticket de backup (Cristar, 04/12).
+if [[ $# -lt 3 || -z "$1" || -z "$3" ]]; then
+  echo "Uso: $0 <nombre del trabajo> <código de salida> <carpeta del snapshot> [cada cuántas horas]"
+  echo "Ejemplo: $0 \"Daily\" 0 /srv/9549fd0f-.../daily.0"
+  echo "Para los trabajos del plugin rsnapshot/rsync de OMV usá rsnapshot-report.sh (con RSNAP_DRY_RUN=1 para probar)."
+  exit 2
+fi
 
 source "${BACKUP_INGEST_ENV:-/etc/backup-ingest.env}"
 
