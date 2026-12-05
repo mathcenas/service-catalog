@@ -29,7 +29,7 @@
 # Uso: rsnapshot-report.sh [intervalo]     (por defecto daily; también weekly, monthly…)
 #      RSNAP_DRY_RUN=1 rsnapshot-report.sh  → muestra lo que reportaría, sin mandar nada
 # =============================================================
-SCRIPT_VERSION="1.3.0"
+SCRIPT_VERSION="1.3.1"
 
 INTERVAL="${1:-daily}"
 CONF_DIR="${RSNAP_CONF_DIR:-/var/lib/openmediavault/rsnapshot.d}"
@@ -121,7 +121,9 @@ for conf in "${CONFS[@]}"; do
 
   # Origen que no es un disco montado: en /srv cae en el disco del sistema y copia una carpeta vacía
   src_dir="$(echo "$src" | sed 's#//*#/#g; s#/$##')"
+  missing_ok=""
   if [[ "$src_dir" == /srv/* && "$(findmnt -n -o TARGET -T "$src_dir" 2>/dev/null)" == "/" ]]; then
+    missing_ok="1"
     (( code < 2 )) && code=2
     note="${note:+$note; }el origen $src_dir no es un disco montado (el disco no está conectado: copia una carpeta vacía del sistema)"
   fi
@@ -131,7 +133,7 @@ for conf in "${CONFS[@]}"; do
     continue
   fi
   [[ -n "$note" ]] && echo "[rsnapshot-report] $job: $note"
-  RB_LAST_RUN="$run_at" "$REPORTER" "$job" "$code" "$snap" "$EVERY_H"
+  RB_LAST_RUN="$run_at" RB_MISSING_OK="$missing_ok" "$REPORTER" "$job" "$code" "$snap" "$EVERY_H"
 done
 
 # ---------- Trabajos de Rsync de OMV ----------

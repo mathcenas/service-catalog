@@ -20,7 +20,7 @@
 #   success → lo demás
 # Con "OMV Daily" siempre en verde no se veía que Respaldo-C estaba al 100% (Cristar, 12/2026).
 # =============================================================
-SCRIPT_VERSION="1.2.2"
+SCRIPT_VERSION="1.2.3"
 
 # Sin los tres datos no se manda nada: corrido a mano sin argumentos reportaba "unknown → fallido"
 # y abría un ticket de backup (Cristar, 04/12).
@@ -95,7 +95,10 @@ esac
 # RB_LAST_RUN (epoch): hora real de la corrida sacada del log; se usa en lugar de la fecha de la carpeta
 # (rsync no la cambia) y como backed_up_at, para que reportar dos veces la misma corrida no la duplique.
 if [[ -z "$SNAPSHOT_DIR" || ! -d "$SNAPSHOT_DIR" ]]; then
-  STATUS="failed"; PROBLEMS+=("no existe el snapshot ${SNAPSHOT_DIR:-(sin ruta)}")
+  # RB_MISSING_OK=1: el que llama ya sabe por qué no hay snapshot (ej. el disco de origen no está conectado)
+  # y lo reporta como advertencia, no como copia fallida
+  [[ "$RB_MISSING_OK" == "1" ]] || STATUS="failed"
+  PROBLEMS+=("no existe el snapshot ${SNAPSHOT_DIR:-(sin ruta)}")
 elif [[ -z "$RB_LAST_RUN" ]]; then
   AGE_MIN=$(( ( $(date +%s) - $(stat -c %Y "$SNAPSHOT_DIR" 2>/dev/null || echo 0) ) / 60 ))
   if (( AGE_MIN > 360 )); then
