@@ -71,16 +71,19 @@ Deno.serve(async (req: Request) => {
     m.set(app, a);
   };
   for (const r of appRows) {
-    const p = r.p ?? {};
-    const dev = String(p.device ?? "");
-    if (!dev) continue;
-    const d = devs.get(dev) ?? { device: dev, name: String(p.device_name ?? ""), blocked: new Map(), allowed: new Map(), lastReport: r.received_at };
-    d.lastReport = r.received_at;
-    if (p.device_name) d.name = String(p.device_name);
+    // 1.4.0+: varios equipos por reporte (payload.devices); antes, un equipo en el propio payload
+    const list = Array.isArray(r.p?.devices) ? r.p.devices : [r.p ?? {}];
     const day = dayOf(r.received_at);
-    for (const b of Array.isArray(p.blocked) ? p.blocked : []) if (b?.app) add(d.blocked, String(b.app), day, (b.minutes ?? []).map(String), r.received_at);
-    for (const b of Array.isArray(p.allowed) ? p.allowed : []) if (b?.app) add(d.allowed, String(b.app), day, (b.minutes ?? []).map(String), r.received_at);
-    devs.set(dev, d);
+    for (const p of list) {
+      const dev = String(p?.device ?? "");
+      if (!dev) continue;
+      const d = devs.get(dev) ?? { device: dev, name: String(p.device_name ?? ""), blocked: new Map(), allowed: new Map(), lastReport: r.received_at };
+      d.lastReport = r.received_at;
+      if (p.device_name) d.name = String(p.device_name);
+      for (const b of Array.isArray(p.blocked) ? p.blocked : []) if (b?.app) add(d.blocked, String(b.app), day, (b.minutes ?? []).map(String), r.received_at);
+      for (const b of Array.isArray(p.allowed) ? p.allowed : []) if (b?.app) add(d.allowed, String(b.app), day, (b.minutes ?? []).map(String), r.received_at);
+      devs.set(dev, d);
+    }
   }
   const summarize = (m: Map<string, AppAgg>) => [...m.values()].map(a => {
     const per = days.map(day => ({ day, n: a.minutes.get(day)?.size ?? 0 }));
