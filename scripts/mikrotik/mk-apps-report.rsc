@@ -1,5 +1,5 @@
 # ==============================================================
-# mk-apps-report.rsc  v1.4.0
+# mk-apps-report.rsc  v1.4.1
 # Cada 5 minutos: qué apps intentaron usar los equipos filtrados (por sus consultas DNS) y cuáles se les
 # bloquearon. Lo muestra la página del cliente /filtros/<token> (Cenas IT), una sección por equipo.
 #
@@ -60,7 +60,7 @@
 :local ignore "login.live.com,login.microsoftonline.com,ecs.office.com,messaging.engagement.office.com,officeclient.microsoft.com,events.data.microsoft.com,licensing.m365.svc.cloud.microsoft,roaming.svc.cloud.microsoft,data.microsoft.com,windowsupdate.com,msn.com,bing.com"
 # ──────────────────────────────────────────────────────────────
 
-:local scriptVersion "1.4.0"
+:local scriptVersion "1.4.1"
 :global cenasAppsLastId
 :global cenasAppsDry
 :if ([:typeof $cenasAppsLastId] != "num") do={ :set cenasAppsLastId 0 }
@@ -75,19 +75,21 @@
   :return ([:pick $d ($ld - $ls - 1) ($ld - $ls)] = ".")
 }
 
-# Equipos filtrados: IP → nombre (comentario de la entrada)
+# Equipos filtrados: "d<IP>" → nombre (comentario de la entrada). Las claves llevan una letra adelante:
+# RouterOS toma "192.168.1.150" como número y todas las IP caían en la misma clave (1.4.1).
 :local devices [:toarray ""]
 :foreach e in=[/ip/firewall/address-list/find where list=$deviceList dynamic=no disabled=no] do={
   :local a [:tostr [/ip/firewall/address-list/get $e address]]
   :local c ""
   :do { :set c [:tostr [/ip/firewall/address-list/get $e comment]] } on-error={}
-  :if ([:typeof [:toip $a]] = "ip") do={ :set ($devices->$a) $c }
+  :if ([:typeof [:toip $a]] = "ip") do={ :set ($devices->("d" . $a)) $c }
 }
-:if ([:len $devices] = 0) do={ :set ($devices->$device) $deviceName }
+:if ([:len $devices] = 0) do={ :set ($devices->("d" . $device)) $deviceName }
 
 # El registro en memoria tiene que capturar a todos los equipos: regex "from (192\.168\.1\.176|…):"
 :local rx ""
-:foreach ip,nm in=$devices do={
+:foreach dk,nm in=$devices do={
+  :local ip [:pick $dk 1 [:len $dk]]
   :local esc ""
   :for i from=0 to=([:len $ip] - 1) do={ :local ch [:pick $ip $i ($i + 1)]; :if ($ch = ".") do={ :set esc ($esc . "\\.") } else={ :set esc ($esc . $ch) } }
   :if ($rx != "") do={ :set rx ($rx . "|") }
@@ -148,7 +150,7 @@
         :local ci [:find $nm $cut]
         :if ([:typeof $ci] = "num") do={ :set nm [:pick $nm 0 $ci] }
       }
-      :if ([:len $kw] >= 4 && $nm != "") do={ :set ($tlsSites->($scope . "|" . $kw)) $nm }
+      :if ([:len $kw] >= 4 && $nm != "") do={ :set ($tlsSites->("k" . $scope . "|" . $kw)) $nm }
     }
   }
 }
@@ -182,7 +184,7 @@
       :local ipEnd [:find $msg ":" ($p + 11)]
       :if ([:typeof $ipEnd] = "num") do={ :set ip [:pick $msg ($p + 11) $ipEnd] }
     }
-    :if ($ip != "" && [:typeof ($devices->$ip)] != "nothing") do={
+    :if ($ip != "" && [:typeof ($devices->("d" . $ip))] != "nothing") do={
       :set lines ($lines + 1)
       :local rest [:pick $msg ($h + 1) [:len $msg]]
       :local sp [:find $rest " "]
@@ -209,7 +211,7 @@
         :if ($bname = "") do={
           :foreach k,nm in=$tlsSites do={
             :local bar [:find $k "|"]
-            :local sc [:pick $k 0 $bar]
+            :local sc [:pick $k 1 $bar]
             :local kw [:pick $k ($bar + 1) [:len $k]]
             :if ($bname = "" && ($sc = "*" || $sc = $ip) && [:typeof [:find $dom $kw]] = "num") do={ :set bname $nm }
           }
@@ -220,7 +222,7 @@
           :if ($an != "" && ([:typeof [:find $blockedApps ("|*|" . $an . "|")]] = "num" || [:typeof [:find $blockedApps ("|" . $ip . "|" . $an . "|")]] = "num")) do={ :set bname $an }
         }
         :if ($bname != "") do={
-          :local k ($ip . "|" . $bname)
+          :local k ("k" . $ip . "|" . $bname)
           :if ([:typeof ($seenBlocked->$k)] = "nothing") do={ :set ($seenBlocked->$k) "" }
           :if ([:typeof [:find ($seenBlocked->$k) $hhmm]] != "num") do={ :set ($seenBlocked->$k) (($seenBlocked->$k) . $hhmm . ",") }
         } else={
@@ -231,7 +233,7 @@
           # Solo las apps de trabajo se muestran "en uso"
           :if ($aname != "" && [:typeof [:find ("," . $workApps . ",") ("," . $aname . ",")]] != "num") do={ :set aname "" }
           :if ($aname != "") do={
-            :local k ($ip . "|" . $aname)
+            :local k ("k" . $ip . "|" . $aname)
             :if ([:typeof ($seenAllowed->$k)] = "nothing") do={ :set ($seenAllowed->$k) "" }
             :if ([:typeof [:find ($seenAllowed->$k) $hhmm]] != "num") do={ :set ($seenAllowed->$k) (($seenAllowed->$k) . $hhmm . ",") }
           }
@@ -246,14 +248,15 @@
   :local out [:toarray ""]
   :foreach k,mins in=$m do={
     :local bar [:find $k "|"]
-    :if ([:pick $k 0 $bar] = $ip) do={
+    :if ([:pick $k 1 $bar] = $ip) do={
       :set ($out->[:len $out]) {"app"=[:pick $k ($bar + 1) [:len $k]]; "minutes"=[:toarray [:pick $mins 0 ([:len $mins] - 1)]]}
     }
   }
   :return $out
 }
 :local devList [:toarray ""]
-:foreach ip,nm in=$devices do={
+:foreach dk,nm in=$devices do={
+  :local ip [:pick $dk 1 [:len $dk]]
   :set ($devList->[:len $devList]) {"device"=$ip; "device_name"=$nm; "blocked"=[$toList m=$seenBlocked ip=$ip]; "allowed"=[$toList m=$seenAllowed ip=$ip]}
 }
 :local payload {"script_version"=$scriptVersion; "date"=[/system/clock/get date]; "lines"=$lines; "devices"=$devList}
