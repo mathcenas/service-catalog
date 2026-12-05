@@ -20,7 +20,7 @@
 #   success → lo demás
 # Con "OMV Daily" siempre en verde no se veía que Respaldo-C estaba al 100% (Cristar, 12/2026).
 # =============================================================
-SCRIPT_VERSION="1.2.1"
+SCRIPT_VERSION="1.2.2"
 
 # Sin los tres datos no se manda nada: corrido a mano sin argumentos reportaba "unknown → fallido"
 # y abría un ticket de backup (Cristar, 04/12).
@@ -114,7 +114,11 @@ if [[ -n "$DEST_PCT" ]]; then
 fi
 
 SIZE_BYTES=0
-if [ -n "$SNAPSHOT_DIR" ] && [ -d "$SNAPSHOT_DIR" ]; then
+# El tamaño se calcula recorriendo el snapshot: sobre un recurso de red (SMB) tarda minutos por copia.
+# En destinos de red solo se calcula con RB_SIZE=1.
+if [[ ("$DEST_SRC" == //* || "$DEST_SRC" == *:/*) && "$RB_SIZE" != "1" ]]; then
+  :
+elif [ -n "$SNAPSHOT_DIR" ] && [ -d "$SNAPSHOT_DIR" ]; then
   RAW=$(timeout 60 du -sbl "$SNAPSHOT_DIR" 2>/dev/null | awk '{print $1}')
   SIZE_BYTES=${RAW:-0}
 fi
