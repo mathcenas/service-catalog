@@ -1,7 +1,7 @@
 ﻿param([switch]$Console, [switch]$Apps)
 # =============================================================
 # device-report.ps1 — Inventario de equipo para Service Catalog
-# v2.1.0
+# v2.1.3
 #
 # ── Qué hace ─────────────────────────────────────────────────
 # Junta los datos del equipo y del usuario logueado y los manda
@@ -37,7 +37,7 @@
 #   $NAS_HOSTNAME, $OFFICE_TRUSTED_PATHS, $CSV_DESTINO (opcional)
 # =============================================================
 
-$SCRIPT_VERSION = "2.1.0"
+$SCRIPT_VERSION = "2.1.3"
 
 # ╔══════════════════════════════════════════════════════════════╗
 # ║               CONFIGURAR POR CLIENTE                        ║
@@ -60,8 +60,9 @@ $NAS_HOSTNAME = "NAS"
 # Carpetas del NAS que se agregan como ubicaciones de confianza en Office.
 # Puede ser la raiz del share o una subcarpeta especifica.
 # Dejar vacío (@()) para no tocar la configuracion de Office.
+# Por defecto vacío: correrlo en una PC que no es del cliente no debe tocar su Office.
 $OFFICE_TRUSTED_PATHS = @(
-    "\\$NAS_HOSTNAME\Documentos"
+    #"\\$NAS_HOSTNAME\Documentos"
     #"\\$NAS_HOSTNAME\Compartido"
     #"\\$NAS_HOSTNAME\Proyectos"
 )
@@ -163,9 +164,12 @@ if (-not $m365User) {
 $nasUser = ""
 if ($NAS_HOSTNAME) {
     $cmdkeyOut = (cmdkey /list 2>$null) -join "`n"
-    # Buscar bloque que mencione el NAS y extraer el User de la linea siguiente
-    if ($cmdkeyOut -match "(?i)$([regex]::Escape($NAS_HOSTNAME))[\s\S]*?User:\s*(\S+)") {
-        $nasUser = $Matches[1]
+    # Credencial cuyo destino ES el NAS (target=NAS o NAS.dominio), no cualquiera que contenga "nas"
+    # en el texto: antes tomaba el usuario de otra entrada (ej. una cuenta de Microsoft).
+    foreach ($blk in ($cmdkeyOut -split "(?m)^\s*$")) {
+        if ($blk -match "(?im)=\s*$([regex]::Escape($NAS_HOSTNAME))(?:\.[\w.-]+)?\s*$" -and $blk -match "(?im)^\s*(?:User|Usuario):\s*(\S+)") {
+            $nasUser = $Matches[1]; break
+        }
     }
 }
 
@@ -184,6 +188,7 @@ $os = if ($osInfo) { $osInfo.Caption -replace '\s+', ' ' } else { "" }
 
 # ── Office / M365 ─────────────────────────────────────────────
 $officeVersion = ""
+$c2rProd      = ""
 $hasCopilot    = $false
 
 # Click-to-Run (M365, Office 2019+)
@@ -196,6 +201,7 @@ foreach ($path in $c2rPaths) {
         $c2r  = Get-ItemProperty $path -ErrorAction SilentlyContinue
         $ver  = $c2r.VersionToReport
         $prod = $c2r.ProductReleaseIds
+        $c2rProd = "$prod"
         if ($ver) {
             $build = ($ver -split '\.')[0..1] -join '.'
             if     ($prod -match 'O365')  { $officeVersion = "Microsoft 365 Apps ($build)" }
@@ -248,18 +254,38 @@ if (Test-Path $lnPath) {
     $licIds = @((Get-Item $lnPath).Property | Where-Object { $_ -match '(retail|volume)$' })
 }
 if ($licIds.Count -gt 0) {
-    $id = ($licIds | Sort-Object { if ($LIC_NAMES.ContainsKey($_.ToLower())) { 0 } else { 1 } } | Select-Object -First 1)
-    $state = ""; $expires = ""
+    # Puede haber varias (ej. una "Familia" de una cuenta personal que alguna vez abrió Office):
+    # primero la que coincide con el Office instalado, después una conocida, después cualquiera.
+    $installed = @($c2rProd -split ',' | ForEach-Object { $_.Trim().ToLower() })
+    $id = ($licIds | Sort-Object { if ($installed -contains $_.ToLower()) { 0 } elseif ($LIC_NAMES.ContainsKey($_.ToLower())) { 1 } else { 2 } } | Select-Object -First 1)
+    $others = @($licIds | Where-Object { $_ -ne $id })
+    # vnextdiag -action list devuelve un bloque JSON por licencia (Product, LicenseState, EntitlementStatus,
+    # TenantId…). Con TenantId es de una empresa (cuenta M365); sin TenantId, de una cuenta personal (Microsoft
+    # Account, ej. una "Familia"). NotAfter es la validez del token (se renueva solo), no el fin de la suscripción.
+    $state = ""; $kind = "suscripcion"; $vlic = @{}
     $vnext = Get-ChildItem "$env:ProgramFiles\Microsoft Office\root\Office16\vnextdiag.ps1", "${env:ProgramFiles(x86)}\Microsoft Office\root\Office16\vnextdiag.ps1" -ErrorAction SilentlyContinue | Select-Object -First 1
     if ($vnext) {
         $out = (& powershell.exe -NoProfile -ExecutionPolicy Bypass -File $vnext.FullName -action list 2>$null) -join "`n"
-        if ($out -match '(?im)^\s*(?:LicenseState|License State|License Status)\s*:\s*(\S.*)$') { $state = $Matches[1].Trim() }
-        if ($out -match '(?im)^\s*(?:LicenseExpirationDate|License Expiration Date|Expir\w*[^:]*)\s*:\s*(\S.*)$') { $expires = $Matches[1].Trim() }
+        foreach ($m in [regex]::Matches($out, '(?s)\{[^{}]*"Product"[^{}]*\}')) {
+            try { $j = $m.Value | ConvertFrom-Json } catch { continue }
+            if ($j.Product) { $vlic["$($j.Product)".ToLower()] = $j }
+        }
     }
+    $mine = $vlic[$id.ToLower()]
+    if ($mine) {
+        $state = (@($mine.LicenseState, $mine.EntitlementStatus) | Where-Object { $_ }) -join ' / '
+        $kind = if ($mine.TenantId) { "empresa" } else { "personal" }
+    }
+    $othersTxt = @($others | ForEach-Object {
+        $o = $vlic[$_.ToLower()]
+        $n = if ($LIC_NAMES.ContainsKey($_.ToLower())) { $LIC_NAMES[$_.ToLower()] } else { $_ }
+        if ($o) { "$n ($(if ($o.TenantId) { 'empresa' } else { 'personal' }), $($o.LicenseState))" } else { $n }
+    }) -join '; '
     $officeLicense = @{
-        kind = "suscripcion"; product_id = $id
+        kind = $kind; product_id = $id
         product = if ($LIC_NAMES.ContainsKey($id.ToLower())) { $LIC_NAMES[$id.ToLower()] } else { $id }
-        state = $state; account = $m365User; expires = $expires
+        state = $state; account = $m365User; expires = ""
+        others = $othersTxt
     }
 } else {
     $slp = Get-CimInstance SoftwareLicensingProduct -Filter "ApplicationID='0ff1ce15-a989-479d-af46-f275c6370663' AND PartialProductKey IS NOT NULL" -ErrorAction SilentlyContinue |
@@ -356,7 +382,7 @@ $row = [PSCustomObject]@{
     OS          = $os
     Office      = $officeVersion
     Copilot     = if ($hasCopilot) { "true" } else { "false" }
-    Licencia    = if ($officeLicense) { "$($officeLicense.product) · $($officeLicense.state)" } else { "" }
+    Licencia    = if ($officeLicense) { "$($officeLicense.product) · $($officeLicense.state)$(if ($officeLicense.others) { " · otras: $($officeLicense.others)" })" } else { "" }
 }
 
 if ($Console) { $row | Format-Table -AutoSize }
