@@ -1,13 +1,18 @@
-﻿param([switch]$Console)
+﻿param([switch]$Console, [switch]$Apps)
 # =============================================================
 # device-report.ps1 — Inventario de equipo para Service Catalog
-# v2.0.0
+# v2.1.0
 #
 # ── Qué hace ─────────────────────────────────────────────────
 # Junta los datos del equipo y del usuario logueado y los manda
 # directo al portal (pestaña Software → "Reporte automático"):
 #   Hostname, IP LAN, usuario Windows, usuario M365, usuario NAS,
-#   SO, Office/M365, Copilot, fabricante/modelo/serie, RAM, disco.
+#   SO, Office/M365, Copilot, fabricante/modelo/serie, RAM, disco,
+#   licencia de Office/M365 en uso (2.1: producto, estado, cuenta).
+# 2.1: además crea la tarea "CenasIT apps en uso (<usuario>)", que cada 10 min
+#   informa qué apps de $APPS_MAP tiene abiertas el usuario (Word, Excel,
+#   Outlook, Teams, Zoho, navegadores…). Solo nombres de programas: ni títulos
+#   de ventana, ni archivos, ni páginas. Se ve en /filtros/<token> del cliente.
 # Cada equipo actualiza su propia fila (no duplica). Opcionalmente
 # también escribe el CSV compartido de la v1 ($CSV_DESTINO).
 #
@@ -32,7 +37,7 @@
 #   $NAS_HOSTNAME, $OFFICE_TRUSTED_PATHS, $CSV_DESTINO (opcional)
 # =============================================================
 
-$SCRIPT_VERSION = "2.0.0"
+$SCRIPT_VERSION = "2.1.0"
 
 # ╔══════════════════════════════════════════════════════════════╗
 # ║               CONFIGURAR POR CLIENTE                        ║
@@ -61,6 +66,25 @@ $OFFICE_TRUSTED_PATHS = @(
     #"\\$NAS_HOSTNAME\Proyectos"
 )
 
+# Apps en uso: cada 10 min el equipo informa cuáles de esta lista tiene abiertas el usuario
+# (solo programas con ventana visible; nunca títulos de ventana, archivos ni páginas).
+# Clave = nombre del proceso (regex, sin .exe) → nombre que se muestra. $APPS_TRACK = $false lo apaga.
+$APPS_TRACK = $true
+$APPS_MAP = [ordered]@{
+    '^WINWORD$'           = 'Word'
+    '^EXCEL$'             = 'Excel'
+    '^POWERPNT$'          = 'PowerPoint'
+    '^(OUTLOOK|olk)$'     = 'Outlook'
+    '^(ms-teams|Teams)$'  = 'Teams'
+    '^ONENOTE$'           = 'OneNote'
+    '^MSACCESS$'          = 'Access'
+    '^Zoho'               = 'Zoho'
+    '^chrome$'            = 'Chrome'
+    '^msedge$'            = 'Edge'
+    '^firefox$'           = 'Firefox'
+    '^WhatsApp'           = 'WhatsApp'
+}
+
 # ──────────────────────────────────────────────────────────────
 
 # Override local (no lo pisa update-scripts.ps1)
@@ -71,6 +95,38 @@ $ErrorActionPreference = "SilentlyContinue"
 
 # ── Hostname ──────────────────────────────────────────────────
 $hostname = $env:COMPUTERNAME
+
+$canSend = $DEVICE_SERVICE_ID -and $DEVICE_INGEST_SECRET -and $ANON_KEY -and $PORTAL_URL -notmatch 'PROYECTO'
+function Send-Report($obj) {
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+    $json = $obj | ConvertTo-Json -Compress -Depth 5
+    $h = @{ "apikey" = $ANON_KEY; "Authorization" = "Bearer $ANON_KEY"; "X-Ingest-Secret" = $DEVICE_INGEST_SECRET }
+    Invoke-RestMethod -Uri "$($PORTAL_URL.TrimEnd('/'))/functions/v1/ingest-device-report" -Method POST `
+        -Headers $h -ContentType "application/json; charset=utf-8" `
+        -Body ([Text.Encoding]::UTF8.GetBytes($json)) -ErrorAction Stop
+}
+
+# ── Modo -Apps (tarea programada cada 10 min) ─────────────────
+# Apps de la lista abiertas en la sesión de este usuario, con ventana visible
+# (Edge y Teams quedan corriendo en segundo plano sin ventana: eso no cuenta como uso).
+if ($Apps) {
+    if (-not $APPS_TRACK -or -not $canSend) { exit 0 }
+    $sid = (Get-Process -Id $PID).SessionId
+    $now = Get-Date -Format "HH:mm"
+    $found = [ordered]@{}
+    foreach ($p in (Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -eq $sid -and $_.MainWindowHandle -ne 0 })) {
+        foreach ($k in $APPS_MAP.Keys) {
+            if ($p.ProcessName -match $k) { $found[$APPS_MAP[$k]] = $true; break }
+        }
+    }
+    $list = @($found.Keys | ForEach-Object { @{ app = $_; minutes = @($now) } })
+    if ($Console) { Write-Host "[$hostname] apps abiertas: $(@($found.Keys) -join ', ')" }
+    if ($list.Count -eq 0) { exit 0 }   # sin apps abiertas no se manda nada
+    try {
+        Send-Report @{ mode = "apps"; service_id = $DEVICE_SERVICE_ID; hostname = $hostname; local_user = $env:USERNAME; apps = $list; script_version = $SCRIPT_VERSION } | Out-Null
+    } catch { if ($Console) { Write-Host "ERROR: $($_.Exception.Message)" -ForegroundColor Red } }
+    exit 0
+}
 
 # ── Usuario Windows logueado ──────────────────────────────────
 $localUser = $env:USERNAME
@@ -173,6 +229,73 @@ if (-not $hasCopilot) {
     $hasCopilot = [bool](Get-AppxPackage -ErrorAction SilentlyContinue | Where-Object { $_.Name -match 'Copilot' })
 }
 
+# ── Licencia de Office / M365 ─────────────────────────────────
+# M365 (suscripción, por usuario): el producto sale de la licencia que Office bajó al perfil
+# (HKCU LicensingNext) y el estado de vnextdiag.ps1 (viene con Office). Office perpetuo o por
+# volumen: SoftwareLicensingProduct. Desde la PC no se distingue Business Standard de Premium
+# (las dos instalan "O365BusinessRetail"): para el plan exacto hace falta el admin de M365.
+$LIC_NAMES = @{
+    'o365businessretail'   = 'Microsoft 365 Apps para empresas (Business Standard/Premium)'
+    'o365proplusretail'    = 'Microsoft 365 Apps para grandes empresas'
+    'o365homepremretail'   = 'Microsoft 365 Familia/Personal'
+    'o365appsbasicretail'  = 'Microsoft 365 Basic'
+    'o365smallbusprem'     = 'Office 365 Small Business'
+}
+$officeLicense = $null
+$licIds = @()
+$lnPath = "HKCU:\SOFTWARE\Microsoft\Office\16.0\Common\Licensing\LicensingNext"
+if (Test-Path $lnPath) {
+    $licIds = @((Get-Item $lnPath).Property | Where-Object { $_ -match '(retail|volume)$' })
+}
+if ($licIds.Count -gt 0) {
+    $id = ($licIds | Sort-Object { if ($LIC_NAMES.ContainsKey($_.ToLower())) { 0 } else { 1 } } | Select-Object -First 1)
+    $state = ""; $expires = ""
+    $vnext = Get-ChildItem "$env:ProgramFiles\Microsoft Office\root\Office16\vnextdiag.ps1", "${env:ProgramFiles(x86)}\Microsoft Office\root\Office16\vnextdiag.ps1" -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($vnext) {
+        $out = (& powershell.exe -NoProfile -ExecutionPolicy Bypass -File $vnext.FullName -action list 2>$null) -join "`n"
+        if ($out -match '(?im)^\s*(?:LicenseState|License State|License Status)\s*:\s*(\S.*)$') { $state = $Matches[1].Trim() }
+        if ($out -match '(?im)^\s*(?:LicenseExpirationDate|License Expiration Date|Expir\w*[^:]*)\s*:\s*(\S.*)$') { $expires = $Matches[1].Trim() }
+    }
+    $officeLicense = @{
+        kind = "suscripcion"; product_id = $id
+        product = if ($LIC_NAMES.ContainsKey($id.ToLower())) { $LIC_NAMES[$id.ToLower()] } else { $id }
+        state = $state; account = $m365User; expires = $expires
+    }
+} else {
+    $slp = Get-CimInstance SoftwareLicensingProduct -Filter "ApplicationID='0ff1ce15-a989-479d-af46-f275c6370663' AND PartialProductKey IS NOT NULL" -ErrorAction SilentlyContinue |
+        Sort-Object LicenseStatus | Select-Object -First 1
+    if ($slp) {
+        $st = switch ([int]$slp.LicenseStatus) { 1 { "Activado" } 0 { "Sin licencia" } 2 { "Período de gracia" } 5 { "Sin activar (aviso)" } default { "Estado $($slp.LicenseStatus)" } }
+        $officeLicense = @{ kind = "perpetua/volumen"; product_id = "$($slp.Name)"; product = "$($slp.Name -replace '^Office \d+, ','')"; state = $st; account = ""; expires = "" }
+    }
+}
+
+# ── Tarea "apps en uso" (cada 10 min, como el usuario) ────────
+# Endpoint Central corre el script desde una carpeta temporal: se copia al perfil y la tarea apunta
+# ahí. Lanzado con wscript para que no aparezca ninguna ventana.
+if ($APPS_TRACK -and $canSend -and $PSCommandPath) {
+    $home2 = Join-Path $env:LOCALAPPDATA "CenasIT"
+    New-Item -ItemType Directory -Path $home2 -Force | Out-Null
+    Copy-Item $PSCommandPath (Join-Path $home2 "device-report.ps1") -Force
+    if (Test-Path "$PSScriptRoot\device-report.config.ps1") { Copy-Item "$PSScriptRoot\device-report.config.ps1" $home2 -Force }
+    $vbs = Join-Path $home2 "apps.vbs"
+    "CreateObject(""WScript.Shell"").Run ""powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File """"$home2\device-report.ps1"""" -Apps"", 0, False" |
+        Set-Content $vbs -Encoding ASCII
+    $taskName = "CenasIT apps en uso ($env:USERNAME)"
+    if (-not (Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue)) {
+        $act = New-ScheduledTaskAction -Execute "wscript.exe" -Argument "`"$vbs`""
+        # Al iniciar sesión y desde ya, repitiendo cada 10 min sin fin (sin -RepetitionDuration = indefinido)
+        $rep = (New-ScheduledTaskTrigger -Once -At (Get-Date) -RepetitionInterval (New-TimeSpan -Minutes 10)).Repetition
+        $t1 = New-ScheduledTaskTrigger -AtLogOn -User "$env:USERDOMAIN\$env:USERNAME"; $t1.Repetition = $rep
+        $t2 = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1); $t2.Repetition = $rep
+        $trg = @($t1, $t2)
+        $set = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 2) -MultipleInstances IgnoreNew
+        $pri = New-ScheduledTaskPrincipal -UserId "$env:USERDOMAIN\$env:USERNAME" -LogonType Interactive -RunLevel Limited
+        Register-ScheduledTask -TaskName $taskName -Action $act -Trigger $trg -Settings $set -Principal $pri -Force | Out-Null
+        if ($Console) { Write-Host "[$hostname] tarea '$taskName' creada" -ForegroundColor Cyan }
+    }
+}
+
 # ── Hardware ─────────────────────────────────────────────────
 $cs   = Get-CimInstance Win32_ComputerSystem -ErrorAction SilentlyContinue
 $bios = Get-CimInstance Win32_BIOS -ErrorAction SilentlyContinue
@@ -201,6 +324,7 @@ if ($DEVICE_SERVICE_ID -and $DEVICE_INGEST_SECRET -and $ANON_KEY -and $PORTAL_UR
         os             = $os
         office         = $officeVersion
         has_copilot    = [bool]$hasCopilot
+        office_license = $officeLicense
         hardware       = $hardware
         script_version = $SCRIPT_VERSION
     } | ConvertTo-Json -Compress -Depth 4
@@ -232,6 +356,7 @@ $row = [PSCustomObject]@{
     OS          = $os
     Office      = $officeVersion
     Copilot     = if ($hasCopilot) { "true" } else { "false" }
+    Licencia    = if ($officeLicense) { "$($officeLicense.product) · $($officeLicense.state)" } else { "" }
 }
 
 if ($Console) { $row | Format-Table -AutoSize }

@@ -5,6 +5,7 @@ import { createClient } from "npm:@supabase/supabase-js@2";
 // Sin sesión (verify_jwt desactivado): el token es la llave.
 //   - mk-apps (scripts/mikrotik/mk-apps-report.rsc, cada 5 min): por app, los minutos con actividad.
 //     Se devuelve ya sumado por día (intentos = minutos distintos con intentos; uso = minutos con uso).
+//   - pc-apps (device-report.ps1 -Apps, cada 10 min desde cada PC): apps de trabajo abiertas, misma forma.
 //   - mk-network (blocks): las reglas de bloqueo activas, para nombrar lo bloqueado si todavía no hay mk-apps.
 // No devuelve nada más del router (ni equipos de la red, ni túneles, ni seguridad).
 
@@ -46,12 +47,12 @@ Deno.serve(async (req: Request) => {
   const today = days[6];
   if (!ids.length) return json({ client, label: tk.label, share_path, days, devices: [], beats: [] });
 
-  // Reportes de apps: hasta 288 por día y equipo; se leen por páginas (la API corta en 1000 filas)
+  // Reportes de apps: router hasta 288 por día, cada PC hasta 144; se leen por páginas (la API corta en 1000 filas)
   const appRows: any[] = [];
-  for (let from = 0; from < 6000; from += 1000) {
+  for (let from = 0; from < 20000; from += 1000) {
     const { data, error } = await supabase.from("service_heartbeats")
       .select("received_at, p:payload")
-      .in("service_id", ids).eq("source", "mk-apps").gte("received_at", since)
+      .in("service_id", ids).in("source", ["mk-apps", "pc-apps"]).gte("received_at", since)
       .order("received_at", { ascending: true }).range(from, from + 999);
     if (error) return json({ error: "No se pudo leer el reporte" }, 500);
     appRows.push(...(data ?? []));
@@ -77,12 +78,14 @@ Deno.serve(async (req: Request) => {
     for (const p of list) {
       const dev = String(p?.device ?? "");
       if (!dev) continue;
-      const d = devs.get(dev) ?? { device: dev, name: String(p.device_name ?? ""), blocked: new Map(), allowed: new Map(), lastReport: r.received_at };
+      // Un equipo por nombre: la misma PC con varias IP (Wi-Fi y cable) se muestra una sola vez
+      const key = String(p.device_name || dev).trim().toLowerCase();
+      const d = devs.get(key) ?? { device: dev, name: String(p.device_name ?? ""), blocked: new Map(), allowed: new Map(), lastReport: r.received_at };
       d.lastReport = r.received_at;
       if (p.device_name) d.name = String(p.device_name);
       for (const b of Array.isArray(p.blocked) ? p.blocked : []) if (b?.app) add(d.blocked, String(b.app), day, (b.minutes ?? []).map(String), r.received_at);
       for (const b of Array.isArray(p.allowed) ? p.allowed : []) if (b?.app) add(d.allowed, String(b.app), day, (b.minutes ?? []).map(String), r.received_at);
-      devs.set(dev, d);
+      devs.set(key, d);
     }
   }
   const summarize = (m: Map<string, AppAgg>) => [...m.values()].map(a => {
