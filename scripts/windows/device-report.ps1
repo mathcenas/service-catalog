@@ -1,7 +1,7 @@
 ﻿param([switch]$Console, [switch]$Apps)
 # =============================================================
 # device-report.ps1 — Inventario de equipo para Service Catalog
-# v2.1.1
+# v2.1.2
 #
 # ── Qué hace ─────────────────────────────────────────────────
 # Junta los datos del equipo y del usuario logueado y los manda
@@ -37,7 +37,7 @@
 #   $NAS_HOSTNAME, $OFFICE_TRUSTED_PATHS, $CSV_DESTINO (opcional)
 # =============================================================
 
-$SCRIPT_VERSION = "2.1.1"
+$SCRIPT_VERSION = "2.1.2"
 
 # ╔══════════════════════════════════════════════════════════════╗
 # ║               CONFIGURAR POR CLIENTE                        ║
@@ -255,18 +255,33 @@ if ($licIds.Count -gt 0) {
     $installed = @($c2rProd -split ',' | ForEach-Object { $_.Trim().ToLower() })
     $id = ($licIds | Sort-Object { if ($installed -contains $_.ToLower()) { 0 } elseif ($LIC_NAMES.ContainsKey($_.ToLower())) { 1 } else { 2 } } | Select-Object -First 1)
     $others = @($licIds | Where-Object { $_ -ne $id })
-    $state = ""; $expires = ""
+    # vnextdiag -action list devuelve un bloque JSON por licencia (Product, LicenseState, EntitlementStatus,
+    # TenantId…). Con TenantId es de una empresa (cuenta M365); sin TenantId, de una cuenta personal (Microsoft
+    # Account, ej. una "Familia"). NotAfter es la validez del token (se renueva solo), no el fin de la suscripción.
+    $state = ""; $kind = "suscripcion"; $vlic = @{}
     $vnext = Get-ChildItem "$env:ProgramFiles\Microsoft Office\root\Office16\vnextdiag.ps1", "${env:ProgramFiles(x86)}\Microsoft Office\root\Office16\vnextdiag.ps1" -ErrorAction SilentlyContinue | Select-Object -First 1
     if ($vnext) {
         $out = (& powershell.exe -NoProfile -ExecutionPolicy Bypass -File $vnext.FullName -action list 2>$null) -join "`n"
-        if ($out -match '(?im)^\s*(?:LicenseState|License State|License Status)\s*:\s*(\S.*)$') { $state = $Matches[1].Trim() }
-        if ($out -match '(?im)^\s*(?:LicenseExpirationDate|License Expiration Date|Expir\w*[^:]*)\s*:\s*(\S.*)$') { $expires = $Matches[1].Trim() }
+        foreach ($m in [regex]::Matches($out, '(?s)\{[^{}]*"Product"[^{}]*\}')) {
+            try { $j = $m.Value | ConvertFrom-Json } catch { continue }
+            if ($j.Product) { $vlic["$($j.Product)".ToLower()] = $j }
+        }
     }
+    $mine = $vlic[$id.ToLower()]
+    if ($mine) {
+        $state = (@($mine.LicenseState, $mine.EntitlementStatus) | Where-Object { $_ }) -join ' / '
+        $kind = if ($mine.TenantId) { "empresa" } else { "personal" }
+    }
+    $othersTxt = @($others | ForEach-Object {
+        $o = $vlic[$_.ToLower()]
+        $n = if ($LIC_NAMES.ContainsKey($_.ToLower())) { $LIC_NAMES[$_.ToLower()] } else { $_ }
+        if ($o) { "$n ($(if ($o.TenantId) { 'empresa' } else { 'personal' }), $($o.LicenseState))" } else { $n }
+    }) -join '; '
     $officeLicense = @{
-        kind = "suscripcion"; product_id = $id
+        kind = $kind; product_id = $id
         product = if ($LIC_NAMES.ContainsKey($id.ToLower())) { $LIC_NAMES[$id.ToLower()] } else { $id }
-        state = $state; account = $m365User; expires = $expires
-        others = ($others -join ', ')
+        state = $state; account = $m365User; expires = ""
+        others = $othersTxt
     }
 } else {
     $slp = Get-CimInstance SoftwareLicensingProduct -Filter "ApplicationID='0ff1ce15-a989-479d-af46-f275c6370663' AND PartialProductKey IS NOT NULL" -ErrorAction SilentlyContinue |
@@ -363,7 +378,7 @@ $row = [PSCustomObject]@{
     OS          = $os
     Office      = $officeVersion
     Copilot     = if ($hasCopilot) { "true" } else { "false" }
-    Licencia    = if ($officeLicense) { "$($officeLicense.product) · $($officeLicense.state)" } else { "" }
+    Licencia    = if ($officeLicense) { "$($officeLicense.product) · $($officeLicense.state)$(if ($officeLicense.others) { " · otras: $($officeLicense.others)" })" } else { "" }
 }
 
 if ($Console) { $row | Format-Table -AutoSize }

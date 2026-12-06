@@ -221,7 +221,7 @@ type DeviceReportDbRow = {
   client_id: string; hostname: string; ip: string | null; local_user: string | null;
   m365_user: string | null; nas_user: string | null; os: string | null; office: string | null;
   has_copilot: boolean; reported_at: string;
-  office_license: { product?: string | null; state?: string | null; account?: string | null } | null;
+  office_license: { product?: string | null; state?: string | null; account?: string | null; kind?: string | null; others?: string | null } | null;
   hardware: { manufacturer?: string | null; model?: string | null; serial?: string | null } | null;
 };
 
@@ -256,7 +256,7 @@ async function fetchLiveDeviceReports(): Promise<ImportedFile[]> {
       timestamp: new Date(r.reported_at).toLocaleString('es-UY', { dateStyle: 'short', timeStyle: 'short' }),
       model: [r.hardware?.manufacturer, r.hardware?.model].filter(Boolean).join(' ') || undefined,
       serial: r.hardware?.serial || undefined,
-      officeLicense: [r.office_license?.product, r.office_license?.state].filter(Boolean).join(' · ') || undefined,
+      officeLicense: [r.office_license?.product, r.office_license?.state, r.office_license?.others && `también: ${r.office_license.others}`].filter(Boolean).join(' · ') || undefined,
     })),
   }));
 }
