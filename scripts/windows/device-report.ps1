@@ -1,7 +1,7 @@
 ﻿param([switch]$Console, [switch]$Apps)
 # =============================================================
 # device-report.ps1 — Inventario de equipo para Service Catalog
-# v2.1.2
+# v2.1.3
 #
 # ── Qué hace ─────────────────────────────────────────────────
 # Junta los datos del equipo y del usuario logueado y los manda
@@ -37,7 +37,7 @@
 #   $NAS_HOSTNAME, $OFFICE_TRUSTED_PATHS, $CSV_DESTINO (opcional)
 # =============================================================
 
-$SCRIPT_VERSION = "2.1.2"
+$SCRIPT_VERSION = "2.1.3"
 
 # ╔══════════════════════════════════════════════════════════════╗
 # ║               CONFIGURAR POR CLIENTE                        ║
@@ -60,8 +60,9 @@ $NAS_HOSTNAME = "NAS"
 # Carpetas del NAS que se agregan como ubicaciones de confianza en Office.
 # Puede ser la raiz del share o una subcarpeta especifica.
 # Dejar vacío (@()) para no tocar la configuracion de Office.
+# Por defecto vacío: correrlo en una PC que no es del cliente no debe tocar su Office.
 $OFFICE_TRUSTED_PATHS = @(
-    "\\$NAS_HOSTNAME\Documentos"
+    #"\\$NAS_HOSTNAME\Documentos"
     #"\\$NAS_HOSTNAME\Compartido"
     #"\\$NAS_HOSTNAME\Proyectos"
 )
@@ -163,9 +164,12 @@ if (-not $m365User) {
 $nasUser = ""
 if ($NAS_HOSTNAME) {
     $cmdkeyOut = (cmdkey /list 2>$null) -join "`n"
-    # Buscar bloque que mencione el NAS y extraer el User de la linea siguiente
-    if ($cmdkeyOut -match "(?i)$([regex]::Escape($NAS_HOSTNAME))[\s\S]*?User:\s*(\S+)") {
-        $nasUser = $Matches[1]
+    # Credencial cuyo destino ES el NAS (target=NAS o NAS.dominio), no cualquiera que contenga "nas"
+    # en el texto: antes tomaba el usuario de otra entrada (ej. una cuenta de Microsoft).
+    foreach ($blk in ($cmdkeyOut -split "(?m)^\s*$")) {
+        if ($blk -match "(?im)=\s*$([regex]::Escape($NAS_HOSTNAME))(?:\.[\w.-]+)?\s*$" -and $blk -match "(?im)^\s*(?:User|Usuario):\s*(\S+)") {
+            $nasUser = $Matches[1]; break
+        }
     }
 }
 
