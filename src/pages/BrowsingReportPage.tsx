@@ -112,7 +112,7 @@ export function BrowsingReportPage({ token }: { token: string }) {
             {d.allowed.length > 0 && (
               <div>
                 <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 mb-2 flex items-center gap-1.5">
-                  <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" /> Apps de trabajo en uso
+                  <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" /> Apps en uso
                 </p>
                 <ul className="divide-y divide-white/5">
                   {d.allowed.map(a => (
@@ -147,8 +147,8 @@ export function BrowsingReportPage({ token }: { token: string }) {
 
         {data && data.devices.length > 0 && (
           <p className="text-xs text-slate-500 leading-relaxed">
-            Cada intento cuenta una vez por minuto, aunque la app reintente varias veces en ese minuto. Para las apps de
-            trabajo se muestra el horario en que hubo actividad, no el tiempo exacto de uso. Solo se registran las apps de
+            Cada intento cuenta una vez por minuto, aunque la app reintente varias veces en ese minuto. Para las apps en
+            uso se muestra el horario en que hubo actividad, no el tiempo exacto de uso. Solo se registran las apps de
             esta lista: el resto de la navegación no se guarda. Se actualiza cada 5 minutos.
           </p>
         )}

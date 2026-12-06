@@ -20,7 +20,7 @@
 #   success → lo demás
 # Con "OMV Daily" siempre en verde no se veía que Respaldo-C estaba al 100% (Cristar, 12/2026).
 # =============================================================
-SCRIPT_VERSION="1.2.1"
+SCRIPT_VERSION="1.2.3"
 
 # Sin los tres datos no se manda nada: corrido a mano sin argumentos reportaba "unknown → fallido"
 # y abría un ticket de backup (Cristar, 04/12).
@@ -95,7 +95,10 @@ esac
 # RB_LAST_RUN (epoch): hora real de la corrida sacada del log; se usa en lugar de la fecha de la carpeta
 # (rsync no la cambia) y como backed_up_at, para que reportar dos veces la misma corrida no la duplique.
 if [[ -z "$SNAPSHOT_DIR" || ! -d "$SNAPSHOT_DIR" ]]; then
-  STATUS="failed"; PROBLEMS+=("no existe el snapshot ${SNAPSHOT_DIR:-(sin ruta)}")
+  # RB_MISSING_OK=1: el que llama ya sabe por qué no hay snapshot (ej. el disco de origen no está conectado)
+  # y lo reporta como advertencia, no como copia fallida
+  [[ "$RB_MISSING_OK" == "1" ]] || STATUS="failed"
+  PROBLEMS+=("no existe el snapshot ${SNAPSHOT_DIR:-(sin ruta)}")
 elif [[ -z "$RB_LAST_RUN" ]]; then
   AGE_MIN=$(( ( $(date +%s) - $(stat -c %Y "$SNAPSHOT_DIR" 2>/dev/null || echo 0) ) / 60 ))
   if (( AGE_MIN > 360 )); then
@@ -114,7 +117,11 @@ if [[ -n "$DEST_PCT" ]]; then
 fi
 
 SIZE_BYTES=0
-if [ -n "$SNAPSHOT_DIR" ] && [ -d "$SNAPSHOT_DIR" ]; then
+# El tamaño se calcula recorriendo el snapshot: sobre un recurso de red (SMB) tarda minutos por copia.
+# En destinos de red solo se calcula con RB_SIZE=1.
+if [[ ("$DEST_SRC" == //* || "$DEST_SRC" == *:/*) && "$RB_SIZE" != "1" ]]; then
+  :
+elif [ -n "$SNAPSHOT_DIR" ] && [ -d "$SNAPSHOT_DIR" ]; then
   RAW=$(timeout 60 du -sbl "$SNAPSHOT_DIR" 2>/dev/null | awk '{print $1}')
   SIZE_BYTES=${RAW:-0}
 fi

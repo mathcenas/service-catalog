@@ -62,6 +62,40 @@ Deno.serve(async (req: Request) => {
     }
     if (!service.client_id) return json({ error: "Service has no client" }, 400);
 
+    // Modo apps (device-report.ps1 -Apps, cada 10 min): qué apps de la lista tiene abiertas el usuario.
+    // Se guarda como heartbeat "pc-apps" con la misma forma que mk-apps (la página /filtros los suma).
+    // Solo nombres de apps de la lista del script; nunca títulos de ventana ni páginas.
+    if (body?.mode === "apps") {
+      const apps = (Array.isArray(body?.apps) ? body.apps : []).slice(0, 40)
+        .map((a: any) => ({
+          app: str(a?.app, 60),
+          minutes: (Array.isArray(a?.minutes) ? a.minutes : []).map(String).filter((m: string) => /^\d{2}:\d{2}$/.test(m)).slice(0, 60),
+        }))
+        .filter((a: { app: string | null }) => a.app);
+      const { error: hbErr } = await admin.from("service_heartbeats").insert({
+        user_id: service.user_id,
+        service_id: serviceId,
+        source: "pc-apps",
+        status: "ok",
+        payload: {
+          script_version: str(body?.script_version, 20),
+          devices: [{ device: hostname, device_name: hostname, user: str(body?.local_user, 100), blocked: [], allowed: apps }],
+        },
+      });
+      if (hbErr) return json({ error: hbErr.message }, 500);
+      return json({ success: true, hostname, apps: apps.length }, 200);
+    }
+
+    const lic = body?.office_license && typeof body.office_license === "object" ? body.office_license : null;
+    const office_license = lic ? {
+      product: str(lic.product, 120),
+      product_id: str(lic.product_id, 80),
+      state: str(lic.state, 60),
+      account: str(lic.account, 200),
+      kind: str(lic.kind, 30),
+      expires: str(lic.expires, 40),
+    } : null;
+
     const hw = body?.hardware && typeof body.hardware === "object" ? body.hardware : {};
     const hardware = {
       manufacturer: str(hw.manufacturer, 100),
@@ -88,6 +122,7 @@ Deno.serve(async (req: Request) => {
         os: str(body?.os, 100),
         office: str(body?.office, 100),
         has_copilot: body?.has_copilot === true,
+        ...(office_license ? { office_license } : {}),
         hardware,
         script_version: str(body?.script_version, 20),
         reported_at: new Date().toISOString(),

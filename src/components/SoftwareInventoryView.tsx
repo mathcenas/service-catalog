@@ -207,6 +207,8 @@ type DeviceReportRow = {
   office: string;
   hasCopilot: boolean;
   timestamp: string;
+  /** device-report 2.1: licencia de Office/M365 ("producto · estado") */
+  officeLicense?: string;
   /** Solo en el reporte automático: fabricante + modelo, serie */
   model?: string;
   serial?: string;
@@ -219,6 +221,7 @@ type DeviceReportDbRow = {
   client_id: string; hostname: string; ip: string | null; local_user: string | null;
   m365_user: string | null; nas_user: string | null; os: string | null; office: string | null;
   has_copilot: boolean; reported_at: string;
+  office_license: { product?: string | null; state?: string | null; account?: string | null } | null;
   hardware: { manufacturer?: string | null; model?: string | null; serial?: string | null } | null;
 };
 
@@ -226,7 +229,7 @@ type DeviceReportDbRow = {
 async function fetchLiveDeviceReports(): Promise<ImportedFile[]> {
   const { data } = await supabase
     .from('device_reports')
-    .select('client_id, hostname, ip, local_user, m365_user, nas_user, os, office, has_copilot, reported_at, hardware')
+    .select('client_id, hostname, ip, local_user, m365_user, nas_user, os, office, has_copilot, reported_at, hardware, office_license')
     .order('hostname');
   const byClient = new Map<string, DeviceReportDbRow[]>();
   for (const r of (data ?? []) as DeviceReportDbRow[]) {
@@ -253,6 +256,7 @@ async function fetchLiveDeviceReports(): Promise<ImportedFile[]> {
       timestamp: new Date(r.reported_at).toLocaleString('es-UY', { dateStyle: 'short', timeStyle: 'short' }),
       model: [r.hardware?.manufacturer, r.hardware?.model].filter(Boolean).join(' ') || undefined,
       serial: r.hardware?.serial || undefined,
+      officeLicense: [r.office_license?.product, r.office_license?.state].filter(Boolean).join(' · ') || undefined,
     })),
   }));
 }
@@ -617,7 +621,10 @@ export function SoftwareInventoryView({ clients }: Props) {
                           <td className="px-4 py-2.5 text-sm text-slate-600">{row.m365User || <span className="text-slate-300 italic text-xs">—</span>}</td>
                           <td className="px-4 py-2.5 text-sm text-slate-600">{row.nasUser || <span className="text-slate-300 italic text-xs">—</span>}</td>
                           <td className="px-4 py-2.5 text-sm text-slate-600">{row.os || <span className="text-slate-300">—</span>}</td>
-                          <td className="px-4 py-2.5 text-sm text-slate-600">{row.office || <span className="text-slate-300 italic text-xs">—</span>}</td>
+                          <td className="px-4 py-2.5 text-sm text-slate-600">
+                            {row.office || <span className="text-slate-300 italic text-xs">—</span>}
+                            {row.officeLicense && <p className="text-[11px] text-slate-400 mt-0.5">{row.officeLicense}</p>}
+                          </td>
                           <td className="px-4 py-2.5 text-sm">
                             {row.hasCopilot
                               ? <span className="text-xs bg-purple-100 text-purple-700 font-semibold px-2 py-0.5 rounded-full">Copilot</span>
