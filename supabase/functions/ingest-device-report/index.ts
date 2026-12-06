@@ -94,6 +94,7 @@ Deno.serve(async (req: Request) => {
       account: str(lic.account, 200),
       kind: str(lic.kind, 30),
       expires: str(lic.expires, 40),
+      others: str(lic.others, 200),   // otras licencias en el perfil (ej. una Familia personal)
     } : null;
 
     const hw = body?.hardware && typeof body.hardware === "object" ? body.hardware : {};

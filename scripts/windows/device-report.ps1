@@ -1,7 +1,7 @@
 ﻿param([switch]$Console, [switch]$Apps)
 # =============================================================
 # device-report.ps1 — Inventario de equipo para Service Catalog
-# v2.1.0
+# v2.1.1
 #
 # ── Qué hace ─────────────────────────────────────────────────
 # Junta los datos del equipo y del usuario logueado y los manda
@@ -37,7 +37,7 @@
 #   $NAS_HOSTNAME, $OFFICE_TRUSTED_PATHS, $CSV_DESTINO (opcional)
 # =============================================================
 
-$SCRIPT_VERSION = "2.1.0"
+$SCRIPT_VERSION = "2.1.1"
 
 # ╔══════════════════════════════════════════════════════════════╗
 # ║               CONFIGURAR POR CLIENTE                        ║
@@ -184,6 +184,7 @@ $os = if ($osInfo) { $osInfo.Caption -replace '\s+', ' ' } else { "" }
 
 # ── Office / M365 ─────────────────────────────────────────────
 $officeVersion = ""
+$c2rProd      = ""
 $hasCopilot    = $false
 
 # Click-to-Run (M365, Office 2019+)
@@ -196,6 +197,7 @@ foreach ($path in $c2rPaths) {
         $c2r  = Get-ItemProperty $path -ErrorAction SilentlyContinue
         $ver  = $c2r.VersionToReport
         $prod = $c2r.ProductReleaseIds
+        $c2rProd = "$prod"
         if ($ver) {
             $build = ($ver -split '\.')[0..1] -join '.'
             if     ($prod -match 'O365')  { $officeVersion = "Microsoft 365 Apps ($build)" }
@@ -248,7 +250,11 @@ if (Test-Path $lnPath) {
     $licIds = @((Get-Item $lnPath).Property | Where-Object { $_ -match '(retail|volume)$' })
 }
 if ($licIds.Count -gt 0) {
-    $id = ($licIds | Sort-Object { if ($LIC_NAMES.ContainsKey($_.ToLower())) { 0 } else { 1 } } | Select-Object -First 1)
+    # Puede haber varias (ej. una "Familia" de una cuenta personal que alguna vez abrió Office):
+    # primero la que coincide con el Office instalado, después una conocida, después cualquiera.
+    $installed = @($c2rProd -split ',' | ForEach-Object { $_.Trim().ToLower() })
+    $id = ($licIds | Sort-Object { if ($installed -contains $_.ToLower()) { 0 } elseif ($LIC_NAMES.ContainsKey($_.ToLower())) { 1 } else { 2 } } | Select-Object -First 1)
+    $others = @($licIds | Where-Object { $_ -ne $id })
     $state = ""; $expires = ""
     $vnext = Get-ChildItem "$env:ProgramFiles\Microsoft Office\root\Office16\vnextdiag.ps1", "${env:ProgramFiles(x86)}\Microsoft Office\root\Office16\vnextdiag.ps1" -ErrorAction SilentlyContinue | Select-Object -First 1
     if ($vnext) {
@@ -260,6 +266,7 @@ if ($licIds.Count -gt 0) {
         kind = "suscripcion"; product_id = $id
         product = if ($LIC_NAMES.ContainsKey($id.ToLower())) { $LIC_NAMES[$id.ToLower()] } else { $id }
         state = $state; account = $m365User; expires = $expires
+        others = ($others -join ', ')
     }
 } else {
     $slp = Get-CimInstance SoftwareLicensingProduct -Filter "ApplicationID='0ff1ce15-a989-479d-af46-f275c6370663' AND PartialProductKey IS NOT NULL" -ErrorAction SilentlyContinue |
