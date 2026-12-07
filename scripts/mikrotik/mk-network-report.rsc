@@ -48,7 +48,7 @@
 :local wgDownMinutes 5
 # ─────────────────────────────────────────────────────────────
 
-:local scriptVersion "1.4.2"
+:local scriptVersion "1.4.3"
 :local issues [:toarray ""]
 
 # ── Redes (LAN / WAN) ─────────────────────────────────────────
@@ -244,7 +244,7 @@
   }
 }
 
-# ── Equipos de la LAN: IP, MAC y puerto donde el router los ve ──
+# ── Equipos de la LAN: IP, MAC, puerto donde el router los ve y nombre del DHCP (1.4.3) ──
 # El puerto sale de la tabla del bridge (MAC → ether); si no hay bridge, es la interfaz del ARP.
 :local hosts [:toarray ""]
 :foreach a in=[/ip/arp/find] do={
@@ -269,7 +269,16 @@
         }
       } on-error={}
       :if ($hPort = "") do={ :set hPort $hIface }
-      :set ($hosts->[:len $hosts]) {"ip"=$hIp; "mac"=$hMac; "port"=$hPort}
+      # Nombre del lease del DHCP: el comentario que se le puso a mano y el host-name que manda el equipo
+      :local hName ""
+      :local hCmt ""
+      :do {
+        :foreach l in=[/ip/dhcp-server/lease/find where mac-address=$hMac] do={
+          :if ($hName = "") do={ :do { :set hName [:tostr [/ip/dhcp-server/lease/get $l host-name]] } on-error={} }
+          :if ($hCmt = "") do={ :do { :set hCmt [:tostr [/ip/dhcp-server/lease/get $l comment]] } on-error={} }
+        }
+      } on-error={}
+      :set ($hosts->[:len $hosts]) {"ip"=$hIp; "mac"=$hMac; "port"=$hPort; "name"=[:pick $hName 0 40]; "comment"=[:pick $hCmt 0 60]}
     }
   }
 }
