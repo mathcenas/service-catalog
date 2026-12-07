@@ -31,10 +31,11 @@ const NotificationCenterView = lazy(() => import('./NotificationCenterView').the
 const NetworkTopologyPage = lazy(() => import('../pages/NetworkTopologyPage'));
 const VpsMapView = lazy(() => import('./VpsMapView').then(m => ({ default: m.VpsMapView })));
 const DependencyView = lazy(() => import('./DependencyView').then(m => ({ default: m.DependencyView })));
+const NetworkInventoryView = lazy(() => import('./NetworkInventoryView').then(m => ({ default: m.NetworkInventoryView })));
 
 /** Red: topología de la red del cliente, el mapa de un servidor con sus contenedores, o las dependencias (qué se cae si algo falla) */
 function NetworkTab() {
-  const [view, setView] = useState<'red' | 'servidores' | 'dependencias'>('red');
+  const [view, setView] = useState<'red' | 'servidores' | 'dependencias' | 'equipos'>('red');
   const pill = (on: boolean) => `px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${on ? 'bg-sky-600 text-white' : 'bg-white border border-slate-200 text-slate-600 hover:text-slate-900'}`;
   return (
     <div className="space-y-3 h-full flex flex-col">
@@ -42,8 +43,9 @@ function NetworkTab() {
         <button className={pill(view === 'red')} onClick={() => setView('red')}>Red</button>
         <button className={pill(view === 'servidores')} onClick={() => setView('servidores')}>Servidores</button>
         <button className={pill(view === 'dependencias')} onClick={() => setView('dependencias')}>Dependencias</button>
+        <button className={pill(view === 'equipos')} onClick={() => setView('equipos')}>Equipos</button>
       </div>
-      <div className="flex-1 min-h-0">{view === 'red' ? <NetworkTopologyPage /> : view === 'servidores' ? <VpsMapView /> : <DependencyView />}</div>
+      <div className="flex-1 min-h-0">{view === 'red' ? <NetworkTopologyPage /> : view === 'servidores' ? <VpsMapView /> : view === 'dependencias' ? <DependencyView /> : <NetworkInventoryView />}</div>
     </div>
   );
 }
