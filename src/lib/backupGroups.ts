@@ -52,3 +52,13 @@ export function groupBackupsForClient<T extends BackupRow>(service: { id: string
   }
   return out.sort((a, b) => b.backed_up_at.localeCompare(a.backed_up_at));
 }
+
+/** A qué grupo del resumen del cliente pertenece un trabajo (para identificarlo en la vista interna). */
+export function groupLabelOf(service: { specifications?: unknown } | undefined, jobName: string | null): { label: string; hidden: boolean } | null {
+  const groups = ((service?.specifications as Record<string, unknown> | null | undefined)?.backup_groups ?? []) as BackupGroup[];
+  if (!Array.isArray(groups) || !jobName) return null;
+  for (const g of groups) {
+    try { if (new RegExp(g.match, 'i').test(jobName)) return { label: g.label, hidden: !!g.hidden }; } catch { /* regex inválida */ }
+  }
+  return null;
+}

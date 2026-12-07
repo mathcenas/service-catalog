@@ -27,7 +27,7 @@ import { DiskDiagram, hasDiskData } from '../components/share/DiskDiagram';
 type Props = { token: string };
 
 // Cliente supabase del portal (manda x-share-token); lo usan los modales que consultan por su cuenta.
-const ShareClientContext = createContext<SupabaseClient | undefined>(undefined);
+export const ShareClientContext = createContext<SupabaseClient | undefined>(undefined);
 type Section = 'overview' | 'services' | 'licenses' | 'changes' | 'hours' | 'support' | 'tickets' | 'referencias';
 
 interface ServiceBackup {
@@ -907,7 +907,7 @@ function kopiaDestinations(services: Service[], health: ServiceHeartbeat[], vpn:
   return out;
 }
 
-function BackupStatus({ services, backups, kopiaDest = {} }: { services: Service[]; backups: ServiceBackup[]; kopiaDest?: Record<string, KopiaDest> }) {
+export function BackupStatus({ services, backups, kopiaDest = {} }: { services: Service[]; backups: ServiceBackup[]; kopiaDest?: Record<string, KopiaDest> }) {
   const shareClient = useContext(ShareClientContext);
   const withBackup = services.filter(s => s.last_backup_at || backups.some(b => b.service_id === s.id));
   if (withBackup.length === 0) return null;
