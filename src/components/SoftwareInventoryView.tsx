@@ -321,13 +321,29 @@ type ImportedFile = {
   deviceReportRows?: DeviceReportRow[]; // device-report.ps1
 };
 
-const STORAGE_KEY = 'software_inventory_imports';
+const STORAGE_KEY = 'software_inventory_imports';   // versión vieja: solo en este navegador
 
-function loadFromStorage(): ImportedFile[] {
-  try { return JSON.parse(localStorage.getItem(STORAGE_KEY) || '[]'); } catch { return []; }
-}
-function saveToStorage(data: ImportedFile[]) {
-  try { localStorage.setItem(STORAGE_KEY, JSON.stringify(data)); } catch {}
+type ImportRow = { id: string; client_id: string; type: ImportedFile['type']; filename: string; imported_at: string; data: Partial<ImportedFile> | null };
+const fromRow = (r: ImportRow): ImportedFile => ({
+  id: r.id, clientId: r.client_id, filename: r.filename, importedAt: r.imported_at, type: r.type,
+  rows: r.data?.rows ?? [], entraDevices: r.data?.entraDevices, deviceReportRows: r.data?.deviceReportRows,
+});
+const toRow = (f: ImportedFile) => ({
+  id: f.id, client_id: f.clientId, type: f.type, filename: f.filename, imported_at: f.importedAt,
+  data: { rows: f.rows, entraDevices: f.entraDevices, deviceReportRows: f.deviceReportRows },
+});
+
+/** CSV importados, guardados en la base (inventory_imports). Los que quedaron en el localStorage de este
+ *  navegador (versión anterior) se suben una vez y se borran de ahí. */
+async function loadImports(): Promise<ImportedFile[]> {
+  let local: ImportedFile[] = [];
+  try { local = JSON.parse(localStorage.getItem(STORAGE_KEY) || '[]'); } catch { local = []; }
+  if (local.length) {
+    const { error } = await supabase.from('inventory_imports').upsert(local.filter(f => f.clientId).map(toRow), { onConflict: 'id' });
+    if (!error) { try { localStorage.removeItem(STORAGE_KEY); } catch { /* */ } }
+  }
+  const { data } = await supabase.from('inventory_imports').select('id, client_id, type, filename, imported_at, data').order('imported_at', { ascending: false });
+  return ((data ?? []) as ImportRow[]).map(fromRow);
 }
 
 // Build owner lookup: computer name (lowercase) → owner display name
@@ -399,20 +415,107 @@ function exportPdf(file: ImportedFile, clientName: string, ownerMap: Map<string,
   openPrintWindow(`Inventario de Software — ${clientName}`, body);
 }
 
+// ─── Vista consolidada (una fila por equipo, todas las fuentes) ──────────────
+
+type MergedPc = {
+  host: string; user: string; office: string; license: string; copilot: boolean;
+  seen: string; os: string; sources: ('Agente' | 'ManageEngine' | 'Entra')[]; diff: string;
+};
+const hostKey = (h: string) => h.trim().toUpperCase().split('.')[0];
+
+/** Une por nombre de equipo: el reporte del agente (device-report, el más fresco) manda; el último CSV de
+ *  ManageEngine y el de Entra completan lo que falta. Marca cuando ME y el agente no coinciden en Office. */
+function mergeInventory(files: ImportedFile[], clientId: string): MergedPc[] {
+  const mine = files.filter(f => f.clientId === clientId);
+  const latest = (t: ImportedFile['type'], live = false) => mine
+    .filter(f => f.type === t && (live ? f.id.startsWith(LIVE_PREFIX) : !f.id.startsWith(LIVE_PREFIX)))
+    .sort((a, b) => b.importedAt.localeCompare(a.importedAt))[0];
+  const agent = latest('device_report', true)?.deviceReportRows ?? latest('device_report')?.deviceReportRows ?? [];
+  const me = latest('managengine')?.rows ?? [];
+  const entra = latest('entra')?.entraDevices ?? [];
+  const out = new Map<string, MergedPc>();
+  const get = (h: string) => {
+    const k = hostKey(h);
+    if (!out.has(k)) out.set(k, { host: k, user: '', office: '', license: '', copilot: false, seen: '', os: '', sources: [], diff: '' });
+    return out.get(k)!;
+  };
+  for (const a of agent) {
+    const m = get(a.hostname); m.sources.push('Agente');
+    m.user = a.localUser || a.m365User; m.office = a.office; m.license = a.officeLicense ?? ''; m.copilot = a.hasCopilot; m.seen = a.timestamp; m.os = a.os;
+  }
+  for (const r of me) {
+    const m = get(r.computer); m.sources.push('ManageEngine');
+    const suites = r.suites.join(', ');
+    if (!m.office) m.office = suites;
+    else if (suites && /365/.test(m.office) !== /365/.test(suites)) m.diff = `ManageEngine dice ${suites}`;
+    if (!m.user && r.loggedOnUser) m.user = r.loggedOnUser;
+    if (!m.os && r.os) m.os = r.os;
+    m.copilot = m.copilot || r.hasCopilot;
+  }
+  for (const d of entra) {
+    const m = get(d.deviceName); m.sources.push('Entra');
+    if (!m.user && d.owner) m.user = d.owner;
+    if (!m.seen && d.lastSignIn) m.seen = new Date(d.lastSignIn).toLocaleDateString('es-UY');
+  }
+  return [...out.values()].sort((a, b) => a.host.localeCompare(b.host));
+}
+
+const SOURCE_STYLE: Record<MergedPc['sources'][number], string> = {
+  Agente: 'bg-emerald-50 text-emerald-700', ManageEngine: 'bg-blue-50 text-blue-700', Entra: 'bg-violet-50 text-violet-700',
+};
+
+function ConsolidatedTable({ pcs }: { pcs: MergedPc[] }) {
+  if (!pcs.length) return null;
+  const onlyOne = pcs.filter(p => p.sources.length === 1 && p.sources[0] !== 'Agente').length;
+  return (
+    <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">
+      <div className="px-4 py-3 border-b border-slate-100 bg-slate-50 flex flex-wrap items-center justify-between gap-2">
+        <p className="text-sm font-semibold text-slate-800">Equipos — todas las fuentes ({pcs.length})</p>
+        <p className="text-xs text-slate-500">
+          {pcs.filter(p => p.diff).length > 0 && <span className="text-amber-700">{pcs.filter(p => p.diff).length} con diferencias · </span>}
+          {onlyOne > 0 && <span>{onlyOne} sin reporte del agente</span>}
+        </p>
+      </div>
+      <div className="overflow-x-auto">
+        <table className="w-full text-left">
+          <thead><tr className="text-xs text-slate-400 uppercase tracking-wide">
+            <th className="px-4 py-2">Equipo</th><th className="px-4 py-2">Usuario</th><th className="px-4 py-2">Office / licencia</th>
+            <th className="px-4 py-2">Último dato</th><th className="px-4 py-2">Fuentes</th>
+          </tr></thead>
+          <tbody>
+            {pcs.map(p => (
+              <tr key={p.host} className="border-t border-slate-50 align-top">
+                <td className="px-4 py-2.5"><p className="font-mono text-sm font-medium text-slate-700">{p.host}</p>{p.os && <p className="text-[11px] text-slate-400">{p.os}</p>}</td>
+                <td className="px-4 py-2.5 text-sm text-slate-600">{p.user || <span className="text-slate-300">—</span>}</td>
+                <td className="px-4 py-2.5 text-sm text-slate-600">
+                  {p.office || <span className="text-slate-300">—</span>}
+                  {p.copilot && <span className="ml-1.5 text-[10px] bg-purple-100 text-purple-700 font-semibold px-1.5 py-0.5 rounded-full">Copilot</span>}
+                  {p.license && <p className="text-[11px] text-slate-400">{p.license}</p>}
+                  {p.diff && <p className="text-[11px] text-amber-700">⚠ {p.diff}</p>}
+                </td>
+                <td className="px-4 py-2.5 text-xs text-slate-400">{p.seen || '—'}</td>
+                <td className="px-4 py-2.5"><div className="flex flex-wrap gap-1">{p.sources.map(s => <span key={s} className={`text-[10px] font-semibold px-1.5 py-0.5 rounded ${SOURCE_STYLE[s]}`}>{s}</span>)}</div></td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
 // ─── Component ────────────────────────────────────────────────────────────────
 
 type Props = { clients: Client[] };
 
 export function SoftwareInventoryView({ clients }: Props) {
-  const [imports, setImports] = useState<ImportedFile[]>(loadFromStorage);
+  const [imports, setImports] = useState<ImportedFile[]>([]);
   const [liveFiles, setLiveFiles] = useState<ImportedFile[]>([]);
-  useEffect(() => { fetchLiveDeviceReports().then(setLiveFiles); }, []);
+  useEffect(() => { fetchLiveDeviceReports().then(setLiveFiles); loadImports().then(setImports); }, []);
   const [filterClient, setFilterClient] = useState<string>('all');
   const [assignClientId, setAssignClientId] = useState<string>('');
   const [dragOver, setDragOver] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
-
-  const persist = (data: ImportedFile[]) => { setImports(data); saveToStorage(data); };
 
   const handleFiles = useCallback((files: FileList | null) => {
     if (!files || !assignClientId) return;
@@ -429,13 +532,19 @@ export function SoftwareInventoryView({ clients }: Props) {
         } else {
           entry = { id: crypto.randomUUID(), clientId: assignClientId, filename: file.name, importedAt: new Date().toISOString(), type: 'managengine', rows: parseMECSV(text) };
         }
-        setImports(prev => { const updated = [entry, ...prev]; saveToStorage(updated); return updated; });
+        setImports(prev => [entry, ...prev]);
+        supabase.from('inventory_imports').insert(toRow(entry)).then(({ error }) => {
+          if (error) { alert(`No se pudo guardar ${file.name}: ${error.message}`); setImports(prev => prev.filter(i => i.id !== entry.id)); }
+        });
       };
       reader.readAsText(file);
     });
   }, [assignClientId]);
 
-  const removeImport = (id: string) => persist(imports.filter(i => i.id !== id));
+  const removeImport = (id: string) => {
+    setImports(prev => prev.filter(i => i.id !== id));
+    supabase.from('inventory_imports').delete().eq('id', id).then(() => {});
+  };
 
   const allFiles = [...liveFiles, ...imports];
   const filtered = filterClient === 'all' ? allFiles : allFiles.filter(i => i.clientId === filterClient);
@@ -512,6 +621,7 @@ export function SoftwareInventoryView({ clients }: Props) {
       )}
 
       <div className="space-y-6">
+        {filterClient !== 'all' && <ConsolidatedTable pcs={mergeInventory(allFiles, filterClient)} />}
         {filtered.map(file => {
           const ownerMap = buildOwnerMap(imports, file.clientId);
           const hasOwners = ownerMap.size > 0;

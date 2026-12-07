@@ -1,7 +1,8 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "npm:@supabase/supabase-js@2";
 
-// Página /filtros/<token>: qué apps se le bloquean a cada equipo y cuáles usa, de los últimos 8 días.
+// Página /filtros/<token> ("Tus equipos"): los equipos del cliente con su Office/licencia, y qué apps se le
+// bloquean a cada equipo y cuáles usa, de los últimos 8 días. Se llega también desde el portal compartido.
 // Sin sesión (verify_jwt desactivado): el token es la llave.
 //   - mk-apps (scripts/mikrotik/mk-apps-report.rsc, cada 5 min): por app, los minutos con actividad.
 //     Se devuelve ya sumado por día (intentos = minutos distintos con intentos; uso = minutos con uso).
@@ -45,7 +46,7 @@ Deno.serve(async (req: Request) => {
   const since = new Date(Date.now() - 8 * 86_400_000).toISOString();
   const days = Array.from({ length: 7 }, (_, i) => dayOf(new Date(Date.now() - (6 - i) * 86_400_000).toISOString()));
   const today = days[6];
-  if (!ids.length) return json({ client, label: tk.label, share_path, days, devices: [], beats: [] });
+  if (!ids.length) return json({ client, label: tk.label, share_path, days, devices: [], beats: [], equipos: [] });
 
   // Reportes de apps: router hasta 288 por día, cada PC hasta 144; se leen por páginas (la API corta en 1000 filas)
   const appRows: any[] = [];
@@ -112,5 +113,31 @@ Deno.serve(async (req: Request) => {
     service_id: r.service_id, received_at: r.received_at, payload: { blocks: r.blocks.map(pick) },
   }));
 
-  return json({ client, label: tk.label, share_path, days, devices, beats });
+  // Equipos del cliente: reporte del agente (device_reports) y, para los que no reportan, el último CSV de
+  // ManageEngine importado en el inventario. Solo nombre, usuario de Windows, Office/licencia y última vez visto.
+  const { data: dr } = await supabase.from("device_reports")
+    .select("hostname, local_user, office, office_license, has_copilot, reported_at")
+    .eq("client_id", tk.client_id).order("hostname");
+  const { data: me } = await supabase.from("inventory_imports")
+    .select("data").eq("client_id", tk.client_id).eq("type", "managengine").order("imported_at", { ascending: false }).limit(1);
+  const pcs = new Map<string, Record<string, unknown>>();
+  const key = (h: string) => h.trim().toUpperCase().split(".")[0];
+  for (const r of (dr ?? []) as any[]) {
+    const lic = r.office_license ?? {};
+    pcs.set(key(r.hostname), {
+      name: key(r.hostname), user: r.local_user ?? null, office: lic.product || r.office || null,
+      license_ok: lic.state ? /licensed|activad/i.test(String(lic.state)) : null,
+      personal_license: /personal/i.test(String(lic.others ?? "")), copilot: !!r.has_copilot,
+      last: r.reported_at, source: "agente",
+    });
+  }
+  for (const r of ((me?.[0] as any)?.data?.rows ?? []) as any[]) {
+    const k = key(String(r.computer ?? ""));
+    if (!k || pcs.has(k)) continue;
+    pcs.set(k, { name: k, user: r.loggedOnUser ?? null, office: (r.suites ?? []).join(", ") || null, license_ok: null,
+      personal_license: false, copilot: !!r.hasCopilot, last: null, source: "inventario" });
+  }
+  const equipos = [...pcs.values()].sort((a, b) => String(a.name).localeCompare(String(b.name)));
+
+  return json({ client, label: tk.label, share_path, days, devices, beats, equipos });
 });
