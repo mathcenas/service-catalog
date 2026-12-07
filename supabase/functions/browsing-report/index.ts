@@ -64,7 +64,7 @@ Deno.serve(async (req: Request) => {
   }
 
   // equipo → { bloqueadas, permitidas } → app → día → minutos distintos
-  const devs = new Map<string, { device: string; name: string; blocked: Map<string, AppAgg>; allowed: Map<string, AppAgg>; lastReport: string }>();
+  const devs = new Map<string, { device: string; name: string; ips: Set<string>; blocked: Map<string, AppAgg>; allowed: Map<string, AppAgg>; lastReport: string }>();
   const add = (m: Map<string, AppAgg>, app: string, day: string, mins: string[], at: string) => {
     const a = m.get(app) ?? { app, minutes: new Map(), last: null };
     const set = a.minutes.get(day) ?? new Set<string>();
@@ -84,8 +84,9 @@ Deno.serve(async (req: Request) => {
       if (!dev || isHidden(dev, p?.device_name)) continue;
       // Un equipo por nombre: la misma PC con varias IP (Wi-Fi y cable) se muestra una sola vez
       const key = String(p.device_name || dev).trim().toLowerCase();
-      const d = devs.get(key) ?? { device: dev, name: String(p.device_name ?? ""), blocked: new Map(), allowed: new Map(), lastReport: r.received_at };
+      const d = devs.get(key) ?? { device: dev, name: String(p.device_name ?? ""), ips: new Set<string>(), blocked: new Map(), allowed: new Map(), lastReport: r.received_at };
       d.lastReport = r.received_at;
+      d.ips.add(dev);
       if (p.device_name) d.name = String(p.device_name);
       for (const b of Array.isArray(p.blocked) ? p.blocked : []) if (b?.app) add(d.blocked, String(b.app), day, (b.minutes ?? []).map(String), r.received_at);
       for (const b of Array.isArray(p.allowed) ? p.allowed : []) if (b?.app) add(d.allowed, String(b.app), day, (b.minutes ?? []).map(String), r.received_at);
@@ -98,9 +99,6 @@ Deno.serve(async (req: Request) => {
     return { app: a.app, today: todayMins.length, week: per.reduce((n, x) => n + x.n, 0), last: a.last, days: per,
       first_today: todayMins[0] ?? null, last_today: todayMins.at(-1) ?? null, active_days: per.filter(x => x.n > 0).length };
   }).filter(a => a.week > 0).sort((x, y) => y.week - x.week);
-  const devices = [...devs.values()].map(d => ({
-    device: d.device, name: d.name, last_report: d.lastReport, blocked: summarize(d.blocked), allowed: summarize(d.allowed),
-  }));
 
   // Reglas de bloqueo activas (mk-network): para nombrar lo bloqueado aunque todavía no haya datos de apps
   const { data: net } = await supabase.from("service_heartbeats")
@@ -119,7 +117,7 @@ Deno.serve(async (req: Request) => {
   // Equipos del cliente: reporte del agente (device_reports) y, para los que no reportan, el último CSV de
   // ManageEngine importado en el inventario. Solo nombre, usuario de Windows, Office/licencia y última vez visto.
   const { data: dr } = await supabase.from("device_reports")
-    .select("hostname, local_user, m365_user, office, office_license, has_copilot, reported_at, hardware")
+    .select("hostname, ip, local_user, m365_user, office, office_license, has_copilot, reported_at, hardware")
     .eq("client_id", tk.client_id).order("hostname");
   const { data: me } = await supabase.from("inventory_imports")
     .select("data").eq("client_id", tk.client_id).eq("type", "managengine").order("imported_at", { ascending: false }).limit(1);
@@ -161,6 +159,33 @@ Deno.serve(async (req: Request) => {
       in_use: l.usage_kind === "m365" ? (u?.in_use ?? 0) : hosts.length, devices: hosts.length,
       max_devices: l.usage_kind === "m365" ? l.quantity * 5 : null,
     };
+  });
+
+  // Qué PC es cada equipo del router: primero por la MAC que el router vio en esa IP contra las placas que
+  // informa el agente (2.1.6); si no, por la IP que informa el agente (puede quedar vieja si el DHCP la cambió).
+  // Así "PC Canada" muestra a qué equipo corresponde.
+  const ipToPc = new Map<string, string>(), macToPc = new Map<string, string>();
+  for (const r of (dr ?? []) as any[]) {
+    if (isHidden(r.hostname)) continue;
+    if (r.ip) ipToPc.set(String(r.ip), key(r.hostname));
+    for (const n of (r.hardware?.nics ?? []) as any[]) {
+      if (n?.ip) ipToPc.set(String(n.ip), key(r.hostname));
+      if (n?.mac) macToPc.set(String(n.mac).toUpperCase(), key(r.hostname));
+    }
+  }
+  const allIps = [...new Set([...devs.values()].flatMap(d => [...d.ips]))];
+  const ipMac = new Map<string, string>();
+  if (allIps.length) {
+    // Los equipos de red se guardan por sitio del cliente
+    const { data: sites } = await supabase.from("sites").select("id").eq("client_id", tk.client_id);
+    const { data: nd } = await supabase.from("net_devices").select("ip_address, mac_address, last_seen")
+      .in("site_id", (sites ?? []).map((x: { id: string }) => x.id)).in("ip_address", allIps).order("last_seen", { ascending: true });
+    for (const n of (nd ?? []) as any[]) if (n.mac_address) ipMac.set(String(n.ip_address), String(n.mac_address).toUpperCase());
+  }
+  const devices = [...devs.values()].map(d => {
+    const pcsOf = [...new Set([...d.ips].map(ip => macToPc.get(ipMac.get(ip) ?? "") ?? ipToPc.get(ip)).filter(Boolean))] as string[];
+    return { device: d.device, name: d.name, pcs: pcsOf, ips: [...d.ips].sort(), last_report: d.lastReport,
+      blocked: summarize(d.blocked), allowed: summarize(d.allowed) };
   });
 
   const equipos = [...pcs.values()].sort((a, b) => String(a.name).localeCompare(String(b.name)));

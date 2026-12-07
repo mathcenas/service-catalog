@@ -8,7 +8,7 @@ import { summarizeBlocks, type Beat } from '../components/share/BrowsingBlocks';
 // solo nombres de apps, nunca dominios ni el resto de la navegación.
 
 type AppStat = { app: string; today: number; week: number; last: string | null; days: { day: string; n: number }[]; first_today?: string | null; last_today?: string | null; active_days?: number };
-type Device = { device: string; name: string; last_report: string; blocked: AppStat[]; allowed: AppStat[] };
+type Device = { device: string; name: string; pcs?: string[]; ips?: string[]; last_report: string; blocked: AppStat[]; allowed: AppStat[] };
 type Equipo = { name: string; user: string | null; office: string | null; license_ok: boolean | null; personal_license: boolean; copilot: boolean; last: string | null; source: 'agente' | 'inventario'; account?: string | null; licenses?: string[]; antivirus?: string | null };
 type Licencia = { name: string; quantity: number; unit: string; kind: string; in_use: number; devices?: number; max_devices?: number | null };
 type Data = { client: string | null; label: string | null; share_path?: string | null; days: string[]; devices: Device[]; beats: Beat[]; equipos?: Equipo[]; licencias?: Licencia[] };
@@ -265,7 +265,15 @@ export function BrowsingReportPage({ token }: { token: string }) {
           {sortedDevices.map(d => (
             <section key={d.device} className="bg-[#1E293B] rounded-xl border border-white/5 p-5 space-y-5">
               <div className="flex flex-wrap items-baseline justify-between gap-2">
-                <h2 className="text-base font-semibold text-white">{d.name || `Equipo ${d.device}`}</h2>
+                <div className="min-w-0">
+                  <h2 className="text-base font-semibold text-white">{d.name || `Equipo ${d.device}`}</h2>
+                  {/* A qué PC corresponde (por IP o MAC del agente); si son varias, el filtro abarca más de un equipo */}
+                  {!!d.pcs?.length && (
+                    <p className={`text-xs font-mono ${d.pcs.length > 1 ? 'text-amber-400' : 'text-slate-400'}`}>
+                      {d.pcs.join(' · ')}{d.pcs.length > 1 && <span className="font-sans"> — el filtro alcanza a {d.pcs.length} equipos</span>}
+                    </p>
+                  )}
+                </div>
                 <span className="text-[11px] text-slate-500">actualizado {when(`${new Date(d.last_report).toLocaleDateString('en-CA', { timeZone: 'America/Montevideo' })} ${new Date(d.last_report).toLocaleTimeString('en-GB', { timeZone: 'America/Montevideo', hour: '2-digit', minute: '2-digit' })}`, today, yesterday)}</span>
               </div>
   

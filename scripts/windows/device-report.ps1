@@ -1,7 +1,7 @@
 ﻿param([switch]$Console, [switch]$Apps)
 # =============================================================
 # device-report.ps1 — Inventario de equipo para Service Catalog
-# v2.1.5
+# v2.1.6
 #
 # ── Qué hace ─────────────────────────────────────────────────
 # Junta los datos del equipo y del usuario logueado y los manda
@@ -9,6 +9,7 @@
 #   Hostname, IP LAN, usuario Windows, usuario M365, usuario NAS,
 #   SO, Office/M365, Copilot, fabricante/modelo/serie, RAM, disco,
 #   licencia de Office/M365 en uso (2.1: producto, estado, cuenta).
+# 2.1.6: también IP y MAC de cada placa conectada (cable y Wi-Fi).
 # 2.1: además crea la tarea "CenasIT apps en uso (<usuario>)", que cada 10 min
 #   informa qué apps de $APPS_MAP tiene abiertas el usuario (Word, Excel,
 #   Outlook, Teams, Zoho, navegadores…). Solo nombres de programas: ni títulos
@@ -37,7 +38,7 @@
 #   $NAS_HOSTNAME, $OFFICE_TRUSTED_PATHS, $CSV_DESTINO (opcional)
 # =============================================================
 
-$SCRIPT_VERSION = "2.1.5"
+$SCRIPT_VERSION = "2.1.6"
 
 # ╔══════════════════════════════════════════════════════════════╗
 # ║               CONFIGURAR POR CLIENTE                        ║
@@ -181,6 +182,15 @@ $ips = @(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue |
         $_.PrefixOrigin -ne 'WellKnown'
     } | Select-Object -ExpandProperty IPAddress)
 $lanIp = if ($ips.Count -gt 0) { $ips[0] } else { "" }
+# 2.1.6: todas las placas conectadas (cable y Wi-Fi) con su IP y MAC, para cruzar el equipo con lo que ve el
+# router (una misma PC puede aparecer con dos IP). Sin VPN ni adaptadores virtuales (Hyper-V, VMware, Tailscale…).
+$nics = @(Get-NetAdapter -ErrorAction SilentlyContinue |
+    Where-Object { $_.Status -eq 'Up' -and $_.MacAddress -and $_.InterfaceDescription -notmatch 'Virtual|VPN|Hyper-V|VMware|VirtualBox|TAP|Tailscale|WireGuard|Loopback|Bluetooth' } |
+    ForEach-Object {
+        $ip = @(Get-NetIPAddress -InterfaceIndex $_.ifIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue |
+            Where-Object { $_.IPAddress -notmatch '^(127|169\.254)\.' } | Select-Object -ExpandProperty IPAddress) | Select-Object -First 1
+        @{ ip = "$ip"; mac = ($_.MacAddress -replace '-', ':').ToUpper(); kind = if ($_.NdisPhysicalMedium -eq 9 -or $_.InterfaceDescription -match 'Wi-?Fi|Wireless|802\.11|WLAN') { 'wifi' } else { 'cable' } }
+    })
 
 # ── Sistema Operativo ─────────────────────────────────────────
 $osInfo = Get-CimInstance Win32_OperatingSystem -ErrorAction SilentlyContinue
@@ -355,6 +365,7 @@ $hardware = @{
     os_build      = if ($osInfo) { "$($osInfo.Version)" } else { "" }
     last_boot     = if ($osInfo -and $osInfo.LastBootUpTime) { $osInfo.LastBootUpTime.ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ") } else { "" }
     # Antivirus que Windows registra en el Centro de seguridad (solo en PCs; en servidores no existe)
+    nics          = $nics
     antivirus     = (@(Get-CimInstance -Namespace root/SecurityCenter2 -ClassName AntiVirusProduct -ErrorAction SilentlyContinue |
                       ForEach-Object { $_.displayName }) | Sort-Object -Unique) -join ', '
 }
