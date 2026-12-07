@@ -1,7 +1,7 @@
 ﻿param([switch]$Console, [switch]$Apps)
 # =============================================================
 # device-report.ps1 — Inventario de equipo para Service Catalog
-# v2.1.3
+# v2.1.4
 #
 # ── Qué hace ─────────────────────────────────────────────────
 # Junta los datos del equipo y del usuario logueado y los manda
@@ -37,7 +37,7 @@
 #   $NAS_HOSTNAME, $OFFICE_TRUSTED_PATHS, $CSV_DESTINO (opcional)
 # =============================================================
 
-$SCRIPT_VERSION = "2.1.3"
+$SCRIPT_VERSION = "2.1.4"
 
 # ╔══════════════════════════════════════════════════════════════╗
 # ║               CONFIGURAR POR CLIENTE                        ║
@@ -276,6 +276,16 @@ if ($licIds.Count -gt 0) {
         $state = (@($mine.LicenseState, $mine.EntitlementStatus) | Where-Object { $_ }) -join ' / '
         $kind = if ($mine.TenantId) { "empresa" } else { "personal" }
     }
+    # Cuenta de esa licencia: la identidad de Office del mismo tenant (con varias cuentas en el perfil,
+    # ej. una de cristar.onmicrosoft.com y otra de chapalia, cada licencia queda con la suya)
+    $licTenant = if ($mine -and $mine.TenantId) { "$($mine.TenantId)" } else { "" }
+    $licAccount = $m365User
+    if ($licTenant -and (Test-Path $idRoot)) {
+        foreach ($idn in (Get-ChildItem $idRoot -ErrorAction SilentlyContinue | ForEach-Object { Get-ItemProperty $_.PSPath -ErrorAction SilentlyContinue })) {
+            $tp = $idn.PSObject.Properties['TenantId']; $ep = $idn.PSObject.Properties['EmailAddress']
+            if ($tp -and $ep -and "$($tp.Value)" -eq $licTenant -and $ep.Value) { $licAccount = "$($ep.Value)"; break }
+        }
+    }
     $othersTxt = @($others | ForEach-Object {
         $o = $vlic[$_.ToLower()]
         $n = if ($LIC_NAMES.ContainsKey($_.ToLower())) { $LIC_NAMES[$_.ToLower()] } else { $_ }
@@ -284,7 +294,7 @@ if ($licIds.Count -gt 0) {
     $officeLicense = @{
         kind = $kind; product_id = $id
         product = if ($LIC_NAMES.ContainsKey($id.ToLower())) { $LIC_NAMES[$id.ToLower()] } else { $id }
-        state = $state; account = $m365User; expires = ""
+        state = $state; account = $licAccount; tenant_id = $licTenant; expires = ""
         others = $othersTxt
     }
 } else {
@@ -335,6 +345,9 @@ $hardware = @{
     disk_free_gb  = if ($disk -and $disk.Size) { [math]::Round($disk.FreeSpace / 1GB, 1) } else { $null }
     os_build      = if ($osInfo) { "$($osInfo.Version)" } else { "" }
     last_boot     = if ($osInfo -and $osInfo.LastBootUpTime) { $osInfo.LastBootUpTime.ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ") } else { "" }
+    # Antivirus que Windows registra en el Centro de seguridad (solo en PCs; en servidores no existe)
+    antivirus     = (@(Get-CimInstance -Namespace root/SecurityCenter2 -ClassName AntiVirusProduct -ErrorAction SilentlyContinue |
+                      ForEach-Object { $_.displayName }) | Sort-Object -Unique) -join ', '
 }
 
 # ── Enviar al portal ──────────────────────────────────────────

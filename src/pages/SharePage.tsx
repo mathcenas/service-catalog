@@ -97,6 +97,8 @@ export function SharePage({ token }: Props) {
   const [client, setClient] = useState<Client | null>(null);
   // Página "Tus equipos" del cliente (/filtros/<token>): equipos, Office/licencias y filtros de navegación
   const [equiposToken, setEquiposToken] = useState<string | null>(null);
+  // Licencias en uso según el inventario de equipos (solo el número, sin nombres)
+  const [licenseUsage, setLicenseUsage] = useState<Record<string, number>>({});
 
   const [services, setServices] = useState<Service[]>([]);
   const [projects, setProjects] = useState<Project[]>([]);
@@ -143,6 +145,8 @@ export function SharePage({ token }: Props) {
     if (!token) return;
     shareClient.rpc('client_page_token_for_share', { p_token: token })
       .then(({ data }: { data: unknown }) => setEquiposToken(typeof data === 'string' ? data : null));
+    shareClient.rpc('license_usage_for_share', { p_token: token })
+      .then(({ data }: { data: unknown }) => setLicenseUsage(Object.fromEntries(((data ?? []) as { license_id: string; in_use: number }[]).map(u => [u.license_id, u.in_use]))));
   }, [token, shareClient]);
 
   useEffect(() => {
@@ -418,7 +422,7 @@ export function SharePage({ token }: Props) {
         <main className="max-w-5xl mx-auto px-4 py-6">
           {section === 'overview' && <OverviewSection services={activeServices} roadmap={roadmap} changes={changes} getTypeName={getTypeName} backups={backups} uptimeEvents={uptimeEvents} supportHours={supportHours} systemHeartbeats={systemHeartbeats} vpnHeartbeats={vpnHeartbeats} cpuWatch={cpuWatch} clientApps={clientApps} licenses={licenses} riskFlags={client?.risk_flags ?? []} incidents={incidents} />}
           {section === 'services' && <ServiceCatalog services={services} projects={projects} getTypeName={getTypeName} getProjectName={getProjectName} expandedService={expandedService} setExpandedService={setExpandedService} heartbeats={heartbeats} backups={backups} systemHeartbeats={systemHeartbeats} netHeartbeats={netHeartbeats} />}
-          {section === 'licenses' && <LicensesSection licenses={licenses} services={services} />}
+          {section === 'licenses' && <LicensesSection licenses={licenses} services={services} usage={licenseUsage} />}
           {section === ('tickets' as Section) && <TicketsSection items={roadmap.filter(r => r.category === 'problem' || r.category === 'change_request')} updates={roadmapUpdates} />}
           {section === 'hours' && <SupportHoursSection hours={supportHours} roadmapItems={roadmap} services={services} />}
           {section === 'support' && <SupportSection token={token} clientName={client!.company_name} services={services} />}
@@ -2196,7 +2200,7 @@ function SpeedChart({ heartbeats }: { heartbeats: ServiceHeartbeat[] }) {
 
 /* ---------- Licenses ---------- */
 
-function LicensesSection({ licenses, services }: { licenses: ClientLicense[]; services: Service[] }) {
+function LicensesSection({ licenses, services, usage = {} }: { licenses: ClientLicense[]; services: Service[]; usage?: Record<string, number> }) {
   const getServiceName = (id?: string) => id ? services.find(s => s.id === id)?.business_name || services.find(s => s.id === id)?.name : null;
   const daysUntilExpiry = (date?: string) => date ? Math.ceil((new Date(date).getTime() - Date.now()) / (1000 * 60 * 60 * 24)) : null;
 
@@ -2214,6 +2218,9 @@ function LicensesSection({ licenses, services }: { licenses: ClientLicense[]; se
                 <div className="flex items-center gap-2">
                   <span className="text-sm font-medium text-gray-900 dark:text-white">{lic.software_name}</span>
                   <span className="text-xs text-gray-400">{lic.quantity} {lic.quantity_label}</span>
+                  {usage[lic.id] !== undefined && (
+                    <span className={`text-xs ${usage[lic.id] > lic.quantity ? 'text-red-600 dark:text-red-400' : 'text-gray-500 dark:text-gray-400'}`}>· {usage[lic.id]} in use</span>
+                  )}
                 </div>
                 {getServiceName(lic.service_id) && <span className="text-xs text-gray-400">{getServiceName(lic.service_id)}</span>}
                 {lic.last_renewed_at && Date.now() - new Date(lic.last_renewed_at).getTime() < 90 * 86_400_000 && (

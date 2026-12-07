@@ -95,6 +95,7 @@ Deno.serve(async (req: Request) => {
       kind: str(lic.kind, 30),
       expires: str(lic.expires, 40),
       others: str(lic.others, 200),   // otras licencias en el perfil (ej. una Familia personal)
+      tenant_id: str(lic.tenant_id, 40),  // tenant de M365 de la licencia elegida (vacío = cuenta personal)
     } : null;
 
     const hw = body?.hardware && typeof body.hardware === "object" ? body.hardware : {};
@@ -107,6 +108,7 @@ Deno.serve(async (req: Request) => {
       disk_free_gb: num(hw.disk_free_gb),
       os_build: str(hw.os_build, 50),
       last_boot: str(hw.last_boot, 40),
+      antivirus: str(hw.antivirus, 200),
     };
 
     const { error: upErr } = await admin
