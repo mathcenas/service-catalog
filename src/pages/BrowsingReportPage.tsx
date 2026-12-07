@@ -9,7 +9,7 @@ import { summarizeBlocks, type Beat } from '../components/share/BrowsingBlocks';
 
 type AppStat = { app: string; today: number; week: number; last: string | null; days: { day: string; n: number }[]; first_today?: string | null; last_today?: string | null; active_days?: number };
 type Device = { device: string; name: string; last_report: string; blocked: AppStat[]; allowed: AppStat[] };
-type Equipo = { name: string; user: string | null; office: string | null; license_ok: boolean | null; personal_license: boolean; copilot: boolean; last: string | null; source: 'agente' | 'inventario'; account?: string | null; licenses?: string[] };
+type Equipo = { name: string; user: string | null; office: string | null; license_ok: boolean | null; personal_license: boolean; copilot: boolean; last: string | null; source: 'agente' | 'inventario'; account?: string | null; licenses?: string[]; antivirus?: string | null };
 type Licencia = { name: string; quantity: number; unit: string; kind: string; in_use: number; devices?: number; max_devices?: number | null };
 type Data = { client: string | null; label: string | null; share_path?: string | null; days: string[]; devices: Device[]; beats: Beat[]; equipos?: Equipo[]; licencias?: Licencia[] };
 
@@ -62,7 +62,15 @@ function EquiposOffice({ equipos, licencias }: { equipos: Equipo[]; licencias: L
   const noLic = equipos.filter(e => e.license_ok === false).length;
   const oldOffice = equipos.filter(e => OUT_OF_SUPPORT.has(officeKind(e))).length;
   const personal = equipos.filter(e => e.personal_license).length;
-  const shown = equipos.filter(e => (!kind || officeKind(e) === kind) && (!lic || (e.licenses ?? []).includes(lic))
+  // Dentro de Microsoft 365: por tenant de la empresa (cristar, chapalia…) y la Familia/Home compartida
+  const avNames = new Set(licencias.filter(l => l.kind === 'antivirus').map(l => l.name));
+  const m365Lics = licencias.filter(l => l.kind === 'm365' || l.kind === 'm365_personal');
+  const shortLic = (l: Licencia) => l.kind === 'm365_personal' ? 'Home / Familia'
+    : (l.name.match(/\(([^.)\s]+)[.)]/)?.[1] ?? l.name);
+  const officeLics = (e: Equipo) => (e.licenses ?? []).filter(n => !avNames.has(n));
+  const NONE = '__sin_licencia__';
+  const shown = equipos.filter(e => (!kind || officeKind(e) === kind)
+    && (!lic || (lic === NONE ? !officeLics(e).length : (e.licenses ?? []).includes(lic)))
     && (!q || `${e.name} ${e.user ?? ''} ${e.office ?? ''}`.toLowerCase().includes(q.toLowerCase())));
   const chip = (on: boolean) => `text-xs px-2.5 py-1 rounded-full border transition-colors ${on ? 'bg-[#06B6D4]/20 border-[#06B6D4]/60 text-white' : 'border-white/10 text-slate-300 hover:border-white/30'}`;
   return (
@@ -95,7 +103,7 @@ function EquiposOffice({ equipos, licencias }: { equipos: Equipo[]; licencias: L
 
       <div className="flex flex-wrap items-center gap-2">
         <button className={chip(!kind && !lic)} onClick={() => { setKind(null); setLic(null); }}>Todos ({equipos.length})</button>
-        {lic && <span className="text-xs text-[#06B6D4]">Licencia: {lic}</span>}
+        {lic && lic !== NONE && !m365Lics.some(l => l.name === lic) && <span className="text-xs text-[#06B6D4]">Licencia: {lic}</span>}
         {chips.map(([k, n]) => (
           <button key={k} className={chip(kind === k)} onClick={() => setKind(kind === k ? null : k)}>
             {k} ({n}){OUT_OF_SUPPORT.has(k) && <span className="text-amber-400"> ·  sin soporte</span>}
@@ -104,6 +112,19 @@ function EquiposOffice({ equipos, licencias }: { equipos: Equipo[]; licencias: L
         <input value={q} onChange={e => setQ(e.target.value)} placeholder="Buscar equipo o usuario"
           className="ml-auto bg-[#0B192C] border border-white/10 rounded-lg px-2.5 py-1 text-xs text-slate-200 placeholder:text-slate-500 w-44" />
       </div>
+      {kind === 'Microsoft 365' && m365Lics.length > 0 && (
+        <div className="flex flex-wrap items-center gap-2 pl-3 border-l-2 border-[#06B6D4]/30">
+          <span className="text-[11px] uppercase tracking-wide text-slate-500">Cuenta</span>
+          {m365Lics.map(l => {
+            const n = equipos.filter(e => officeKind(e) === kind && (e.licenses ?? []).includes(l.name)).length;
+            return <button key={l.name} title={l.name} className={chip(lic === l.name)} onClick={() => setLic(lic === l.name ? null : l.name)}>{shortLic(l)} ({n})</button>;
+          })}
+          {(() => {
+            const n = equipos.filter(e => officeKind(e) === kind && !officeLics(e).length).length;
+            return n > 0 && <button className={chip(lic === NONE)} onClick={() => setLic(lic === NONE ? null : NONE)}>Sin identificar ({n})</button>;
+          })()}
+        </div>
+      )}
       {(oldOffice > 0 || noLic > 0 || personal > 0) && (
         <p className="text-xs text-amber-400">
           {[
@@ -137,8 +158,9 @@ function EquiposOffice({ equipos, licencias }: { equipos: Equipo[]; licencias: L
                 {e.copilot && <span className="ml-1.5 text-[10px] bg-purple-500/20 text-purple-300 font-semibold px-1.5 py-0.5 rounded-full">Copilot</span>}
               </td>
               <td className="block md:table-cell md:py-2.5 md:pr-4 min-w-0">
-                {!!e.licenses?.length && <p className="text-xs text-[#06B6D4]">{e.licenses.join(' · ')}</p>}
+                {!!officeLics(e).length && <p className="text-xs text-[#06B6D4]">{officeLics(e).join(' · ')}</p>}
                 {e.account && <p className="text-xs text-slate-400 break-all">{e.account}</p>}
+                {e.antivirus && <p className="text-[11px] text-slate-500">Antivirus: {e.antivirus}</p>}
               </td>
               <td className="block md:table-cell md:py-2.5 text-xs whitespace-nowrap">
                 {e.license_ok === true && <span className="text-emerald-400">Activa</span>}

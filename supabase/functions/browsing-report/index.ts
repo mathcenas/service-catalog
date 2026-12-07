@@ -119,7 +119,7 @@ Deno.serve(async (req: Request) => {
   // Equipos del cliente: reporte del agente (device_reports) y, para los que no reportan, el último CSV de
   // ManageEngine importado en el inventario. Solo nombre, usuario de Windows, Office/licencia y última vez visto.
   const { data: dr } = await supabase.from("device_reports")
-    .select("hostname, local_user, m365_user, office, office_license, has_copilot, reported_at")
+    .select("hostname, local_user, m365_user, office, office_license, has_copilot, reported_at, hardware")
     .eq("client_id", tk.client_id).order("hostname");
   const { data: me } = await supabase.from("inventory_imports")
     .select("data").eq("client_id", tk.client_id).eq("type", "managengine").order("imported_at", { ascending: false }).limit(1);
@@ -133,6 +133,8 @@ Deno.serve(async (req: Request) => {
       license_ok: lic.state ? /licensed|activad/i.test(String(lic.state)) : null,
       personal_license: /personal|familia/i.test(String(lic.others ?? "")), copilot: !!r.has_copilot,
       last: r.reported_at, source: "agente", account: lic.account || r.m365_user || null, licenses: [] as string[],
+      // Antivirus instalado además del Defender que trae Windows
+      antivirus: String(r.hardware?.antivirus ?? "").split(/,\s*/).filter((a: string) => a && !/windows defender/i.test(a)).join(", ") || null,
     });
   }
   for (const r of ((me?.[0] as any)?.data?.rows ?? []) as any[]) {
@@ -143,16 +145,19 @@ Deno.serve(async (req: Request) => {
   }
   // Licencias vinculadas al inventario: contratadas y en uso (sin nombres)
   const { data: lics } = await supabase.from("client_licenses")
-    .select("id, software_name, quantity, quantity_label, usage_kind").eq("client_id", tk.client_id).not("usage_kind", "is", null);
+    .select("id, software_name, quantity, quantity_label, usage_kind, usage_match").eq("client_id", tk.client_id).not("usage_kind", "is", null);
   const { data: usage } = await supabase.rpc("license_usage", { p_client: tk.client_id });
   const use = new Map(((usage ?? []) as { license_id: string; in_use: number; devices: number; hosts: string[] }[]).map(u => [u.license_id, u]));
   // M365 de empresa: cada usuario puede usarla en hasta 5 equipos
   const licencias = ((lics ?? []) as any[]).map(l => {
     const u = use.get(l.id);
     const hosts = (u?.hosts ?? []).map(key).filter(h => !isHidden(h));
-    for (const h of hosts) (pcs.get(h)?.licenses as string[] | undefined)?.push(l.software_name);
+    // El antivirus contratado se nombra con su producto (la licencia "Antivirus" → "Antivirus (Malwarebytes)")
+    const name = l.usage_kind === "antivirus" && l.usage_match && !String(l.software_name).toLowerCase().includes(String(l.usage_match).toLowerCase())
+      ? `${l.software_name} (${l.usage_match})` : l.software_name;
+    for (const h of hosts) (pcs.get(h)?.licenses as string[] | undefined)?.push(name);
     return {
-      name: l.software_name, quantity: l.quantity, unit: l.quantity_label, kind: l.usage_kind,
+      name, quantity: l.quantity, unit: l.quantity_label, kind: l.usage_kind,
       in_use: l.usage_kind === "m365" ? (u?.in_use ?? 0) : hosts.length, devices: hosts.length,
       max_devices: l.usage_kind === "m365" ? l.quantity * 5 : null,
     };
