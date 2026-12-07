@@ -3,6 +3,7 @@ import { createClient } from "npm:@supabase/supabase-js@2";
 import { B, EMAIL_FONT, emailHeader, emailPortalPanel, emailMeta } from "../_shared/emailBrand.ts";
 import { clientShareUrl } from "../_shared/shareLink.ts";
 import { REPLY_TO } from "../_shared/replyTo.ts";
+import { fetchHealth, fmtDay } from "../_shared/hardwareWeek.ts";
 
 // POST body options:
 //   { preview: true, client_id: "uuid", frequency?: "daily"|"weekly"|"monthly" }
@@ -138,7 +139,7 @@ Deno.serve(async (req: Request) => {
     const today = new Date().toISOString().slice(0, 10);
     const [
       { data: backups },
-      { data: heartbeats },
+      health,
       { data: changes },
       { data: renewals },
       { data: expiringLics },
@@ -146,9 +147,8 @@ Deno.serve(async (req: Request) => {
       serviceIds.length
         ? supabase.from("service_backups").select("service_id, status, backed_up_at, job_name").gte("backed_up_at", backupSince).in("service_id", serviceIds).order("backed_up_at", { ascending: false })
         : { data: [] },
-      serviceIds.length
-        ? supabase.from("service_heartbeats").select("service_id, source, status, message, payload, received_at").in("service_id", serviceIds).gte("received_at", since7d)
-        : { data: [] },
+      // Último system-health de cada servidor y los errores de disco de toda la semana
+      fetchHealth(supabase, serviceIds, since7d),
       serviceIds.length
         ? supabase.from("service_changes").select("service_id, summary, change_date").gte("change_date", since7d).in("service_id", serviceIds).order("change_date", { ascending: false })
         : { data: [] },
@@ -222,13 +222,7 @@ Deno.serve(async (req: Request) => {
       }).join('');
 
     // ── System Health ──────────────────────────────────────────
-    const healthMap: Record<string, any> = {};
-    for (const h of (heartbeats || []) as any[]) {
-      if (h.source !== 'system-health') continue;
-      if (!healthMap[h.service_id] || h.received_at > healthMap[h.service_id].received_at) {
-        healthMap[h.service_id] = h;
-      }
-    }
+    const healthMap: Record<string, any> = Object.fromEntries(health.latest);
     const healthRows = Object.values(healthMap).map((h: any) => {
       const p = h.payload || {};
       const chips = [
@@ -275,8 +269,19 @@ Deno.serve(async (req: Request) => {
         </tr>`;
       });
     }).join('');
-    const diskSection = !disksTotal ? '' : diskRows
-      ? section('Discos que requieren atención', '💾', tableWrap(diskRows, ['Servidor', 'Disco', 'Estado', 'Detalles']))
+    // Errores de disco de la semana (Visor de eventos): aunque ya no estén en el último reporte
+    const eventRows = health.diskIssues.map(g => `<tr>
+          <td style="padding:5px 8px;font-size:12px;color:${B.primary};">${svcName(g.service_id)}</td>
+          <td style="padding:5px 8px;font-size:11px;color:${B.textMid};">${g.disk}</td>
+          <td style="padding:5px 8px;">${statusPill(g.severity === 'error' ? 'error' : 'warning')}</td>
+          <td style="padding:5px 8px;font-size:11px;color:${B.textMid};">${g.what.charAt(0).toUpperCase() + g.what.slice(1)} (${g.count.toLocaleString('es-UY')} ${g.count === 1 ? 'evento registrado' : 'eventos registrados'})${g.first ? ` · ${fmtDay(g.first) === fmtDay(g.last) ? `el ${fmtDay(g.first)}` : `del ${fmtDay(g.first)} al ${fmtDay(g.last)}`}` : ''}</td>
+        </tr>`).join('');
+    const hwError = health.diskIssues.some(g => g.severity === 'error');
+    const hwNote = hwError
+      ? `<p style="margin:6px 0 0;font-size:11px;color:#B91C1C;">Un disco que registra errores físicos puede dejar de funcionar en cualquier momento. Recomendamos revisarlo y, si se confirma, reemplazarlo; te contactamos para coordinar.</p>`
+      : '';
+    const diskSection = !disksTotal && !eventRows ? '' : (eventRows || diskRows)
+      ? section('Discos que requieren atención', '💾', tableWrap(eventRows + diskRows, ['Servidor', 'Disco', 'Estado', 'Detalles']) + hwNote)
       : section('Estado de Discos', '💾', `<p style="margin:4px 0;font-size:12px;color:#059669;font-weight:600;">✓ Todos los discos en buen estado <span style="color:${B.textMid};font-weight:400;">(${disksTotal} ${disksTotal === 1 ? 'disco' : 'discos'} en ${diskServers.size} ${diskServers.size === 1 ? 'servidor' : 'servidores'})</span></p>`);
 
     // ── Renewals ───────────────────────────────────────────────

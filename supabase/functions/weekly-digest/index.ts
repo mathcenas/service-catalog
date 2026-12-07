@@ -1,6 +1,7 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { B, EMAIL_FONT, emailMeta } from "../_shared/emailBrand.ts";
+import { fetchHealth, fmtDay } from "../_shared/hardwareWeek.ts";
 
 // Can be called manually (POST with Authorization) or by pg_cron (POST with service role key)
 Deno.serve(async (req: Request) => {
@@ -60,7 +61,6 @@ Deno.serve(async (req: Request) => {
       { data: backups },
       { data: changes },
       { data: roadmap },
-      { data: heartbeats },
     ] = await Promise.all([
       supabase.from("user_settings").select("*").eq("user_id", userId).maybeSingle(),
       supabase.auth.admin.getUserById(userId),
@@ -69,8 +69,9 @@ Deno.serve(async (req: Request) => {
       supabase.from("service_backups").select("service_id, status, backed_up_at, size_bytes").gte("backed_up_at", since7d).in("service_id", []),
       supabase.from("service_changes").select("service_id, summary, change_date").gte("change_date", since7d).eq("user_id", userId).order("change_date", { ascending: false }),
       supabase.from("roadmap_items").select("title, status, scheduled_date").eq("user_id", userId).neq("status", "Released").order("sort_order"),
-      supabase.from("service_heartbeats").select("service_id, source, status, message, payload, received_at").in("service_id", (services || []).map((s: any) => s.id)).gte("received_at", since7d),
     ]);
+    // Último system-health de cada servidor y errores de disco de toda la semana (ver _shared/hardwareWeek.ts)
+    const health = await fetchHealth(supabase, (services || []).map((s: any) => s.id), since7d);
 
     const toEmail = settingsRow?.weekly_digest_email || authUser?.user?.email;
     if (!toEmail) continue;
@@ -94,14 +95,7 @@ Deno.serve(async (req: Request) => {
     }).join('');
 
     // System health (latest heartbeat per service with source=system-health)
-    const healthMap: Record<string, any> = {};
-    for (const h of (heartbeats || []) as any[]) {
-      if (h.source === 'system-health') {
-        if (!healthMap[h.service_id] || h.received_at > healthMap[h.service_id].received_at) {
-          healthMap[h.service_id] = h;
-        }
-      }
-    }
+    const healthMap: Record<string, any> = Object.fromEntries(health.latest);
     const healthRows = Object.values(healthMap).map((h: any) => {
       const svc = serviceList.find((s: any) => s.id === h.service_id);
       const disk = h.payload?.disk_pct != null ? `Disk ${h.payload.disk_pct}%` : '';
@@ -112,6 +106,19 @@ Deno.serve(async (req: Request) => {
         <td style="padding:5px 8px;font-size:12px;color:#1e293b;">${svc?.business_name || svc?.name || h.service_id}</td>
         <td style="padding:5px 8px;font-size:12px;color:${color};">${h.status.toUpperCase()}</td>
         <td style="padding:5px 8px;font-size:12px;color:#64748b;">${[disk, ram].filter(Boolean).join(' · ') || h.message || ''}</td>
+      </tr>`;
+    }).join('');
+
+    // Errores de disco de toda la semana, aunque ya no estén en el último reporte
+    const diskEventRows = health.diskIssues.map(g => {
+      const svc = serviceList.find((s: any) => s.id === g.service_id);
+      const color = g.severity === 'error' ? '#ef4444' : '#f59e0b';
+      return `<tr>
+        <td style="padding:5px 8px;font-size:12px;color:#1e293b;">${svc?.business_name || svc?.name || g.service_id}</td>
+        <td style="padding:5px 8px;font-size:12px;color:#64748b;">${clientMap[svc?.client_id] || ''}</td>
+        <td style="padding:5px 8px;font-size:12px;color:#64748b;">${g.disk}</td>
+        <td style="padding:5px 8px;font-size:12px;color:${color};font-weight:600;">${g.what} (${g.count.toLocaleString('es-UY')} eventos)</td>
+        <td style="padding:5px 8px;font-size:12px;color:#64748b;">${fmtDay(g.first)}${fmtDay(g.last) !== fmtDay(g.first) ? ` → ${fmtDay(g.last)}` : ''}</td>
       </tr>`;
     }).join('');
 
@@ -201,6 +208,7 @@ Deno.serve(async (req: Request) => {
         </table>
         <h1 style="font-size:20px;font-weight:700;color:${B.primary};margin:0 0 24px;">${weekLabel}</h1>
 
+        ${diskEventRows ? section('Errores de disco esta semana (Visor de eventos)', tableWrap(diskEventRows, ['Servidor', 'Cliente', 'Disco', 'Problema', 'Cuándo'])) : ''}
         ${diskSmartRows ? section('Disk Health (SMART)', tableWrap(diskSmartRows, ['Servidor', 'Disco', 'Modelo', 'Estado', 'Detalles'])) : ''}
         ${section('Backups (últimos 7 días)',
           backupRows ? tableWrap(backupRows, ['Servicio', 'Cliente', 'Último Backup']) : '',
