@@ -5,7 +5,8 @@
 // (Daily → Diario, Weekly → Semanal…). Un clonado (Clon/Sync: el destino queda igual al origen, sin versiones)
 // no es un respaldo: va en su propia fila, sin frecuencia en el nombre (el label ya dice que es un clon). Cada fila toma, por día, el peor estado de sus trabajos y la
 // copia más vieja: si un trabajo falla o se atrasa, la fila lo muestra aunque los demás estén bien.
-type BackupGroup = { label: string; match: string };
+// hidden: los trabajos que coinciden no se muestran al cliente (avisos internos, ej. un disco que se conecta más adelante)
+type BackupGroup = { label: string; match: string; hidden?: boolean };
 const FREQ_LABEL: [RegExp, string][] = [
   [/^(clon|sync)/i, ''], [/^(hourly)\b/i, 'Cada hora'], [/^(daily|diari)/i, 'Diario'], [/^(weekly|seman)/i, 'Semanal'],
   [/^(monthly|mensu)/i, 'Mensual'], [/^(yearly|anual)/i, 'Anual'],
@@ -18,13 +19,14 @@ type BackupRow = {
 export function groupBackupsForClient<T extends BackupRow>(service: { id: string; specifications?: unknown }, backups: T[]): T[] {
   const groups = ((service.specifications as Record<string, unknown> | null | undefined)?.backup_groups ?? []) as BackupGroup[];
   if (!Array.isArray(groups) || groups.length === 0) return backups;
-  const rules = groups.flatMap(g => { try { return [{ label: g.label, re: new RegExp(g.match, 'i') }]; } catch { return []; } });
+  const rules = groups.flatMap(g => { try { return [{ label: g.label, re: new RegExp(g.match, 'i'), hidden: !!g.hidden }]; } catch { return []; } });
   const out: T[] = [];
   // grupo+frecuencia → día (UY) → trabajo → su última corrida de ese día
   const buckets = new Map<string, Map<string, Map<string, T>>>();
   for (const b of backups) {
     const name = b.job_name ?? '';
     const rule = rules.find(r => r.re.test(name));
+    if (rule?.hidden) continue;
     const freq = FREQ_LABEL.find(([re]) => re.test(name))?.[1];
     if (!rule || freq === undefined) { out.push(b); continue; }
     const key = freq ? `${rule.label} · ${freq}` : rule.label;
