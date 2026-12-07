@@ -27,8 +27,9 @@ export function groupBackupsForClient<T extends BackupRow>(service: { id: string
     const name = b.job_name ?? '';
     const rule = rules.find(r => r.re.test(name));
     if (rule?.hidden) continue;
-    const freq = FREQ_LABEL.find(([re]) => re.test(name))?.[1];
-    if (!rule || freq === undefined) { out.push(b); continue; }
+    // Sin frecuencia en el nombre (Veeam, Kopia, Cobian…): la fila es solo el label del grupo
+    const freq = FREQ_LABEL.find(([re]) => re.test(name))?.[1] ?? '';
+    if (!rule) { out.push(b); continue; }
     const key = freq ? `${rule.label} · ${freq}` : rule.label;
     const day = new Date(b.backed_up_at).toLocaleDateString('en-CA', { timeZone: 'America/Montevideo' });
     if (!buckets.has(key)) buckets.set(key, new Map());
