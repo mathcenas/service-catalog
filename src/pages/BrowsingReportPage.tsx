@@ -55,10 +55,13 @@ export function BrowsingReportPage({ token }: { token: string }) {
   const yesterday = data?.days.at(-2) ?? '';
   // Sin datos de apps todavía: al menos qué se bloquea, según las reglas del router
   const ruleRows = data && !data.devices.length ? summarizeBlocks(data.beats) : [];
+  // Primero el equipo con más bloqueos esta semana (hoy: la PC Canada)
+  const sortedDevices = [...(data?.devices ?? [])].sort((a, b) =>
+    b.blocked.reduce((n, x) => n + x.week, 0) - a.blocked.reduce((n, x) => n + x.week, 0) || a.name.localeCompare(b.name));
 
   return (
     <div className="min-h-screen bg-[#0B192C] text-slate-200">
-      <div className="max-w-3xl mx-auto px-4 py-8 space-y-6">
+      <div className="max-w-6xl mx-auto px-4 py-8 space-y-6">
         <header className="space-y-1">
           <div className="inline-flex items-center bg-[#1E293B] px-3 py-1.5 rounded-lg">
             <span className="text-[#06B6D4] font-bold text-xs tracking-widest">CENAS IT</span>
@@ -78,90 +81,96 @@ export function BrowsingReportPage({ token }: { token: string }) {
         )}
         {!data && !error && <div className="flex justify-center py-16"><div className="animate-spin rounded-full h-10 w-10 border-b-2 border-[#06B6D4]" /></div>}
 
-        {!!data?.equipos?.length && (
-          <section className="bg-[#1E293B] rounded-xl border border-white/5 p-5 space-y-3">
-            <div className="flex flex-wrap items-baseline justify-between gap-2">
-              <h2 className="text-base font-semibold text-white">Equipos y Office</h2>
-              <span className="text-[11px] text-slate-500">{data.equipos.length} equipos</span>
-            </div>
-            <ul className="divide-y divide-white/5">
-              {data.equipos.map(e => (
-                <li key={e.name} className="py-2.5 flex flex-wrap items-start gap-x-4 gap-y-1">
-                  <div className="flex-1 min-w-[10rem]">
-                    <p className="text-sm font-medium text-white font-mono">{e.name}</p>
-                    <p className="text-xs text-slate-400">{e.user ? `Usuario: ${e.user}` : 'Sin usuario registrado'}</p>
-                  </div>
-                  <div className="min-w-[12rem] text-right">
-                    <p className="text-sm text-slate-200">{e.office || 'Sin Office detectado'}
-                      {e.copilot && <span className="ml-1.5 text-[10px] bg-purple-500/20 text-purple-300 font-semibold px-1.5 py-0.5 rounded-full">Copilot</span>}</p>
-                    <p className="text-xs">
-                      {e.license_ok === true && <span className="text-emerald-400">Licencia activa</span>}
-                      {e.license_ok === false && <span className="text-amber-400">Licencia sin activar</span>}
-                      {e.personal_license && <span className="text-amber-400">{e.license_ok !== null ? ' · ' : ''}también tiene una cuenta personal de Microsoft</span>}
-                      {e.last && <span className="text-slate-500">{e.license_ok !== null || e.personal_license ? ' · ' : ''}visto {new Date(e.last).toLocaleDateString('es-UY')}</span>}
-                    </p>
-                  </div>
-                </li>
-              ))}
-            </ul>
-          </section>
-        )}
-
-        {data?.devices.map(d => (
-          <section key={d.device} className="bg-[#1E293B] rounded-xl border border-white/5 p-5 space-y-5">
-            <div className="flex flex-wrap items-baseline justify-between gap-2">
-              <h2 className="text-base font-semibold text-white">{d.name || `Equipo ${d.device}`}</h2>
-              <span className="text-[11px] text-slate-500">actualizado {when(`${new Date(d.last_report).toLocaleDateString('en-CA', { timeZone: 'America/Montevideo' })} ${new Date(d.last_report).toLocaleTimeString('en-GB', { timeZone: 'America/Montevideo', hour: '2-digit', minute: '2-digit' })}`, today, yesterday)}</span>
-            </div>
-
-            <div>
-              <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 mb-2 flex items-center gap-1.5">
-                <ShieldBan className="w-3.5 h-3.5" aria-hidden="true" /> Bloqueado
-              </p>
-              {d.blocked.length === 0
-                ? <p className="text-sm text-slate-400">Sin intentos de abrir apps bloqueadas en los últimos 7 días.</p>
-                : <ul className="divide-y divide-white/5">
-                    {d.blocked.map(a => (
+        {/* Izquierda: los equipos con filtros (el más vigilado primero); derecha: todos los equipos y su Office */}
+        <div className="grid gap-6 lg:grid-cols-2 items-start">
+          <div className="space-y-6 min-w-0">
+          {sortedDevices.map(d => (
+            <section key={d.device} className="bg-[#1E293B] rounded-xl border border-white/5 p-5 space-y-5">
+              <div className="flex flex-wrap items-baseline justify-between gap-2">
+                <h2 className="text-base font-semibold text-white">{d.name || `Equipo ${d.device}`}</h2>
+                <span className="text-[11px] text-slate-500">actualizado {when(`${new Date(d.last_report).toLocaleDateString('en-CA', { timeZone: 'America/Montevideo' })} ${new Date(d.last_report).toLocaleTimeString('en-GB', { timeZone: 'America/Montevideo', hour: '2-digit', minute: '2-digit' })}`, today, yesterday)}</span>
+              </div>
+  
+              <div>
+                <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 mb-2 flex items-center gap-1.5">
+                  <ShieldBan className="w-3.5 h-3.5" aria-hidden="true" /> Bloqueado
+                </p>
+                {d.blocked.length === 0
+                  ? <p className="text-sm text-slate-400">Sin intentos de abrir apps bloqueadas en los últimos 7 días.</p>
+                  : <ul className="divide-y divide-white/5">
+                      {d.blocked.map(a => (
+                        <li key={a.app} className="py-2.5 flex flex-wrap items-center gap-x-4 gap-y-1">
+                          <div className="flex-1 min-w-[10rem]">
+                            <p className="text-sm font-medium text-white">{a.app}</p>
+                            <p className="text-xs text-slate-400">
+                              {a.today ? `Intentó abrirla ${veces(a.today)} hoy` : 'Sin intentos hoy'}
+                              {a.last && <span className="text-slate-500"> · último: {when(a.last, today, yesterday)}</span>}
+                            </p>
+                          </div>
+                          <div className="flex items-center gap-3">
+                            <span className="text-xs text-slate-400 tabular-nums w-24 text-right">{veces(a.week)} en 7 días</span>
+                            <Bars days={a.days} tone="block" />
+                          </div>
+                        </li>
+                      ))}
+                    </ul>}
+              </div>
+  
+              {d.allowed.length > 0 && (
+                <div>
+                  <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 mb-2 flex items-center gap-1.5">
+                    <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" /> Apps en uso
+                  </p>
+                  <ul className="divide-y divide-white/5">
+                    {d.allowed.map(a => (
                       <li key={a.app} className="py-2.5 flex flex-wrap items-center gap-x-4 gap-y-1">
                         <div className="flex-1 min-w-[10rem]">
                           <p className="text-sm font-medium text-white">{a.app}</p>
-                          <p className="text-xs text-slate-400">
-                            {a.today ? `Intentó abrirla ${veces(a.today)} hoy` : 'Sin intentos hoy'}
-                            {a.last && <span className="text-slate-500"> · último: {when(a.last, today, yesterday)}</span>}
-                          </p>
+                          <p className="text-xs text-slate-400">{span(a)}</p>
                         </div>
                         <div className="flex items-center gap-3">
-                          <span className="text-xs text-slate-400 tabular-nums w-24 text-right">{veces(a.week)} en 7 días</span>
-                          <Bars days={a.days} tone="block" />
+                          <span className="text-xs text-slate-400 tabular-nums w-24 text-right">{a.active_days ?? 0} de 7 días</span>
+                          <Bars days={a.days} tone="ok" />
                         </div>
                       </li>
                     ))}
-                  </ul>}
-            </div>
-
-            {d.allowed.length > 0 && (
-              <div>
-                <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 mb-2 flex items-center gap-1.5">
-                  <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" /> Apps en uso
-                </p>
-                <ul className="divide-y divide-white/5">
-                  {d.allowed.map(a => (
-                    <li key={a.app} className="py-2.5 flex flex-wrap items-center gap-x-4 gap-y-1">
-                      <div className="flex-1 min-w-[10rem]">
-                        <p className="text-sm font-medium text-white">{a.app}</p>
-                        <p className="text-xs text-slate-400">{span(a)}</p>
-                      </div>
-                      <div className="flex items-center gap-3">
-                        <span className="text-xs text-slate-400 tabular-nums w-24 text-right">{a.active_days ?? 0} de 7 días</span>
-                        <Bars days={a.days} tone="ok" />
-                      </div>
-                    </li>
-                  ))}
-                </ul>
+                  </ul>
+                </div>
+              )}
+            </section>
+          ))}
+          </div>
+          <div className="space-y-6 min-w-0">
+          {!!data?.equipos?.length && (
+            <section className="bg-[#1E293B] rounded-xl border border-white/5 p-5 space-y-3">
+              <div className="flex flex-wrap items-baseline justify-between gap-2">
+                <h2 className="text-base font-semibold text-white">Equipos y Office</h2>
+                <span className="text-[11px] text-slate-500">{data.equipos.length} equipos</span>
               </div>
-            )}
-          </section>
-        ))}
+              <ul className="divide-y divide-white/5">
+                {data.equipos.map(e => (
+                  <li key={e.name} className="py-2.5 flex flex-wrap items-start gap-x-4 gap-y-1">
+                    <div className="flex-1 min-w-[10rem]">
+                      <p className="text-sm font-medium text-white font-mono">{e.name}</p>
+                      <p className="text-xs text-slate-400">{e.user ? `Usuario: ${e.user}` : 'Sin usuario registrado'}</p>
+                    </div>
+                    <div className="min-w-[12rem] text-right">
+                      <p className="text-sm text-slate-200">{e.office || 'Sin Office detectado'}
+                        {e.copilot && <span className="ml-1.5 text-[10px] bg-purple-500/20 text-purple-300 font-semibold px-1.5 py-0.5 rounded-full">Copilot</span>}</p>
+                      <p className="text-xs">
+                        {e.license_ok === true && <span className="text-emerald-400">Licencia activa</span>}
+                        {e.license_ok === false && <span className="text-amber-400">Licencia sin activar</span>}
+                        {e.personal_license && <span className="text-amber-400">{e.license_ok !== null ? ' · ' : ''}también tiene una cuenta personal de Microsoft</span>}
+                        {e.last && <span className="text-slate-500">{e.license_ok !== null || e.personal_license ? ' · ' : ''}visto {new Date(e.last).toLocaleDateString('es-UY')}</span>}
+                      </p>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )}
+          </div>
+        </div>
 
         {ruleRows.map(r => (
           <section key={r.device} className="bg-[#1E293B] rounded-xl border border-white/5 p-5">
