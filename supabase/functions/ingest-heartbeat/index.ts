@@ -231,25 +231,37 @@ Deno.serve(async (req: Request) => {
           if (site?.keep_lan_hosts) {
             const now = new Date().toISOString();
             const macRe = /^([0-9A-F]{2}:){5}[0-9A-F]{2}$/;
-            const seen = new Map<string, { ip: string; port: string }>();
+            const seen = new Map<string, { ip: string; port: string; host: string; comment: string }>();
             for (const h of hosts) {
               const mac = String(h?.mac ?? "").trim().toUpperCase();
-              if (macRe.test(mac)) seen.set(mac, { ip: String(h?.ip ?? ""), port: String(h?.port ?? "") });
+              if (macRe.test(mac)) seen.set(mac, {
+                ip: String(h?.ip ?? ""), port: String(h?.port ?? ""),
+                host: String(h?.name ?? "").trim().slice(0, 60), comment: String(h?.comment ?? "").trim().slice(0, 80),
+              });
             }
             const { data: existing } = await supabaseAdmin.from("net_devices")
-              .select("mac_address, raw_data").eq("site_id", service.site_id).in("mac_address", [...seen.keys()]);
-            const known = new Map((existing ?? []).map((d: any) => [String(d.mac_address).toUpperCase(), d.raw_data]));
+              .select("mac_address, name, ip_address, raw_data").eq("site_id", service.site_id).in("mac_address", [...seen.keys()]);
+            const known = new Map((existing ?? []).map((d: any) => [String(d.mac_address).toUpperCase(), d]));
+            // mk-network 1.4.3+: nombre del lease del DHCP (comentario puesto a mano, si no el host-name del equipo).
+            // Reemplaza solo un nombre automático (la IP o la MAC); uno puesto a mano en el portal no se toca.
+            const dhcpName = (h: { host: string; comment: string }) => h.comment || h.host;
             // Uno por uno (un upsert parcial choca con el NOT NULL de name)
             const updates = [...seen].filter(([m]) => known.has(m)).map(([m, h]) => {
-              const raw = known.get(m);
+              const prev = known.get(m);
+              const raw = prev?.raw_data;
+              const autoName = !prev?.name || prev.name === prev.ip_address || prev.name.toUpperCase() === m || /^\d+\.\d+\.\d+\.\d+$/.test(prev.name);
+              const nm = dhcpName(h);
               return supabaseAdmin.from("net_devices").update({
                 ip_address: h.ip || null, last_seen: now, updated_at: now,
-                raw_data: { ...(raw && typeof raw === "object" ? raw : {}), lan_port: h.port },
+                ...(nm && autoName ? { name: nm } : {}),
+                raw_data: { ...(raw && typeof raw === "object" ? raw : {}), lan_port: h.port,
+                  ...(h.host ? { dhcp_host: h.host } : {}), ...(h.comment ? { dhcp_comment: h.comment } : {}) },
               }).eq("site_id", service.site_id).eq("mac_address", m);
             });
             const inserts = [...seen].filter(([m]) => !known.has(m)).map(([m, h]) => ({
-              site_id: service.site_id, mac_address: m, ip_address: h.ip || null, name: h.ip || m,
-              device_type: "endpoint", status: "online", source: "mikrotik-lan", raw_data: { lan_port: h.port },
+              site_id: service.site_id, mac_address: m, ip_address: h.ip || null, name: dhcpName(h) || h.ip || m,
+              device_type: "endpoint", status: "online", source: "mikrotik-lan",
+              raw_data: { lan_port: h.port, ...(h.host ? { dhcp_host: h.host } : {}), ...(h.comment ? { dhcp_comment: h.comment } : {}) },
               last_seen: now, updated_at: now,
             }));
             const failed = (await Promise.all(updates)).filter(r => r.error).length;

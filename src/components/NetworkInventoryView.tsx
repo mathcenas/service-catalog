@@ -9,7 +9,7 @@ import { supabase } from '../lib/supabase';
 // y marca lo que no cierra: cuentas del NAS compartidas o sin uso, PCs sin agente, el usuario guardado en la PC
 // que no coincide con el que entra al NAS.
 
-type NetDev = { ip_address: string | null; mac_address: string; name: string; device_type: string; last_seen: string | null; raw_data: { lan_port?: string } | null; service_id: string | null };
+type NetDev = { ip_address: string | null; mac_address: string; name: string; device_type: string; last_seen: string | null; raw_data: { lan_port?: string; dhcp_host?: string; dhcp_comment?: string } | null; service_id: string | null };
 type SvcInfo = { id: string; name: string; vmHost: string | null };
 type DevRep = { hostname: string; ip: string | null; local_user: string | null; nas_user: string | null; office: string | null; office_license: { product?: string; state?: string } | null; reported_at: string };
 type AclUser = { name: string; last_login?: string; login_history?: { ip: string; machine: string; timestamp: string }[]; active_sessions?: { ip: string; machine: string }[] };
@@ -129,7 +129,10 @@ export function NetworkInventoryView() {
       if (!d.ip_address) continue;
       const r = get(d.ip_address);
       r.inNetwork = true; r.mac = d.mac_address; r.port = portLabel(d.raw_data?.lan_port); r.seen = d.last_seen;
-      if (d.name && d.name !== d.ip_address && d.name !== d.mac_address) { r.name = d.name; r.nameFrom = 'router'; }
+      if (d.name && d.name !== d.ip_address && d.name !== d.mac_address) {
+        r.name = d.name;
+        r.nameFrom = d.name === d.raw_data?.dhcp_comment ? 'comentario del DHCP' : d.name === d.raw_data?.dhcp_host ? 'DHCP' : 'router';
+      }
       const tag = macLabels.get(d.mac_address.toUpperCase());
       if (tag && r.nameFrom !== 'catálogo') { r.name = tag; r.nameFrom = 'etiqueta (Wi-Fi)'; }
       const svc = (d.service_id && svcById.get(d.service_id)) || svcByIp.get(d.ip_address);
