@@ -17,10 +17,13 @@ type Row = {
   ip: string; mac: string; name: string; nameFrom: string; port: string; seen: string | null;
   winUser: string; office: string; savedNas: string; nasUsers: { user: string; last: string; active: boolean }[];
   flags: string[]; inNetwork: boolean;
+  /** ManageEngine: true = tiene el agente (CSV de ME o reporta el device-report); false = PC Windows sin agente */
+  me: boolean | null;
 };
 
 const ipNum = (ip: string) => ip.split('.').reduce((n, x) => n * 256 + (parseInt(x) || 0), 0);
 const portLabel = (p?: string) => !p ? '' : p === 'bridge' ? 'Wi-Fi del router' : /^ether|^sfp/.test(p) ? `Cable · ${p}` : p;
+const hostKey = (h: string) => (h || '').trim().toUpperCase().split('.')[0];
 const daysAgo = (iso: string | null) => iso ? Math.floor((Date.now() - new Date(iso).getTime()) / 86_400_000) : null;
 
 export function NetworkInventoryView() {
@@ -31,6 +34,10 @@ export function NetworkInventoryView() {
   const [acl, setAcl] = useState<{ at: string; users: AclUser[]; shares: AclShare[] } | null>(null);
   const [loading, setLoading] = useState(true);
   const [q, setQ] = useState('');
+  const [onlyNoMe, setOnlyNoMe] = useState(false);
+  // Último CSV de ManageEngine y de Entra ID importados en el inventario (nombres de equipo)
+  const [meHosts, setMeHosts] = useState<Set<string> | null>(null);
+  const [entraHosts, setEntraHosts] = useState<string[]>([]);
 
   useEffect(() => {
     (async () => {
@@ -58,6 +65,12 @@ export function NetworkInventoryView() {
         supabase.from('device_reports').select('hostname, ip, local_user, nas_user, office, office_license, reported_at').eq('client_id', clientId),
         ids.length ? supabase.from('service_acl_snapshots').select('generated_at, snapshot').in('service_id', ids).order('generated_at', { ascending: false }).limit(20) : Promise.resolve({ data: [] }),
       ]);
+      const { data: imp } = await supabase.from('inventory_imports').select('type, imported_at, data').eq('client_id', clientId)
+        .in('type', ['managengine', 'entra']).order('imported_at', { ascending: false });
+      const lastOf = (t: string) => ((imp ?? []) as { type: string; data: any }[]).find(i => i.type === t)?.data;
+      const me = lastOf('managengine');
+      setMeHosts(me ? new Set(((me.rows ?? []) as { computer: string }[]).map(r => hostKey(r.computer))) : null);
+      setEntraHosts((((lastOf('entra')?.entraDevices ?? []) as { deviceName: string; trustType?: string }[])).map(d => hostKey(d.deviceName)));
       setNet((nd ?? []) as unknown as NetDev[]);
       setReps((dr ?? []) as DevRep[]);
       // El reporte del NAS: el más nuevo que tenga usuarios con historial de conexiones (el del OMV)
@@ -74,7 +87,7 @@ export function NetworkInventoryView() {
   const { rows, unusedNas, sharedNas, accessByUser } = useMemo(() => {
     const byIp = new Map<string, Row>();
     const get = (ip: string) => {
-      if (!byIp.has(ip)) byIp.set(ip, { ip, mac: '', name: '', nameFrom: '', port: '', seen: null, winUser: '', office: '', savedNas: '', nasUsers: [], flags: [], inNetwork: false });
+      if (!byIp.has(ip)) byIp.set(ip, { ip, mac: '', name: '', nameFrom: '', port: '', seen: null, winUser: '', office: '', savedNas: '', nasUsers: [], flags: [], inNetwork: false, me: null });
       return byIp.get(ip)!;
     };
     for (const d of net) {
@@ -117,6 +130,15 @@ export function NetworkInventoryView() {
       if (!r.inNetwork && r.nasUsers.length) r.flags.push('no está en la red ahora (IP vista solo en el NAS)');
       if (r.inNetwork && !reps.some(d => d.ip === r.ip) && (r.nasUsers.length || r.nameFrom === 'NAS')) r.flags.push('PC sin agente');
     }
+    // ManageEngine: PC Windows = la ve el agente, entra al NAS por SMB o está en Entra ID
+    const agentHosts = new Set(reps.map(d => hostKey(d.hostname)));
+    const entra = new Set(entraHosts);
+    for (const r of byIp.values()) {
+      const k = hostKey(r.name);
+      const isWindows = r.nameFrom === 'agente' || r.nameFrom === 'NAS' || (!!k && entra.has(k));
+      if (!isWindows) continue;
+      r.me = agentHosts.has(k) || !!meHosts?.has(k);
+    }
     const used = new Set([...ipsByNas.keys()]);
     const access = new Map<string, string[]>();
     for (const s of acl?.shares ?? []) for (const u of s.users ?? []) {
@@ -130,9 +152,14 @@ export function NetworkInventoryView() {
       sharedNas: [...ipsByNas.entries()].filter(([, ips]) => ips.size > 1).map(([u, ips]) => ({ user: u, n: ips.size })),
       accessByUser: access,
     };
-  }, [net, reps, acl]);
+  }, [net, reps, acl, meHosts, entraHosts]);
+  // Equipos de Entra ID que no tienen ManageEngine (aunque hoy no estén en la red)
+  const entraNoMe = useMemo(() => {
+    const agentHosts = new Set(reps.map(d => hostKey(d.hostname)));
+    return [...new Set(entraHosts)].filter(h => h && !agentHosts.has(h) && !meHosts?.has(h)).sort();
+  }, [entraHosts, reps, meHosts]);
 
-  const filtered = rows.filter(r => !q || [r.ip, r.mac, r.name, r.winUser, ...r.nasUsers.map(n => n.user)].some(x => x.toLowerCase().includes(q.toLowerCase())));
+  const filtered = rows.filter(r => !onlyNoMe || r.me === false).filter(r => !q || [r.ip, r.mac, r.name, r.winUser, ...r.nasUsers.map(n => n.user)].some(x => x.toLowerCase().includes(q.toLowerCase())));
   const aclAge = acl ? daysAgo(acl.at) : null;
 
   return (
@@ -147,6 +174,11 @@ export function NetworkInventoryView() {
           {rows.filter(r => r.inNetwork).length} en la red · {reps.length} con agente
           {acl ? ` · reporte del NAS del ${new Date(acl.at).toLocaleDateString('es-UY')}` : ' · sin reporte de usuarios del NAS'}
         </span>
+        <label className="flex items-center gap-1.5 text-xs text-slate-600">
+          <input type="checkbox" checked={onlyNoMe} onChange={e => setOnlyNoMe(e.target.checked)} />
+          Solo PCs sin ManageEngine ({rows.filter(r => r.me === false).length})
+        </label>
+        {meHosts === null && <span className="text-xs text-slate-400">sin CSV de ManageEngine: cuenta solo las que tienen el device-report</span>}
         {aclAge !== null && aclAge > 7 && <span className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-full px-2 py-0.5">el reporte del NAS tiene {aclAge} días: volver a correrlo</span>}
       </div>
 
@@ -169,6 +201,14 @@ export function NetworkInventoryView() {
         </div>
       )}
 
+      {entraNoMe.length > 0 && (
+        <div className="bg-white border border-slate-200 rounded-xl p-4 text-sm">
+          <p className="font-semibold text-slate-800">En Entra ID pero sin ManageEngine ({entraNoMe.length})</p>
+          <p className="text-xs text-slate-500 mb-2">Registrados en Microsoft 365 y sin el agente: instalarlo, o dar de baja el registro si el equipo ya no existe.</p>
+          <p className="text-slate-700 font-mono text-xs">{entraNoMe.join(' · ')}</p>
+        </div>
+      )}
+
       <div className="bg-white border border-slate-200 rounded-xl overflow-x-auto">
         {loading ? <div className="flex justify-center py-12"><div className="animate-spin rounded-full h-7 w-7 border-b-2 border-sky-600" /></div> : (
           <table className="w-full text-left text-sm">
@@ -183,6 +223,8 @@ export function NetworkInventoryView() {
                   <td className="px-3 py-2">
                     <p className="font-medium text-slate-800">{r.name || <span className="text-slate-300">—</span>}</p>
                     {r.nameFrom && <p className="text-[11px] text-slate-400">según {r.nameFrom}</p>}
+                    {r.me === true && <p className="text-[11px] text-emerald-700">✓ ManageEngine</p>}
+                    {r.me === false && <p className="text-[11px] text-red-600">✕ sin agente de ManageEngine</p>}
                     {r.flags.map(f => <p key={f} className="text-[11px] text-amber-700">⚠ {f}</p>)}
                   </td>
                   <td className="px-3 py-2 text-slate-600">{r.port || <span className="text-slate-300">{r.inNetwork ? '—' : 'no está en la red'}</span>}
