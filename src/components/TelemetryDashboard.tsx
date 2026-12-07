@@ -8,6 +8,8 @@ import { WifiClientsView } from './WifiClientsView';
 import { ScriptUpdatesView } from './ScriptUpdatesView';
 import { RouterSecurityView } from './RouterSecurityView';
 import { AclReviewSendModal } from './AclReviewSendModal';
+import { BackupStatus, ShareClientContext } from '../pages/SharePage';
+import { groupLabelOf } from '../lib/backupGroups';
 
 interface ServiceBackup {
   id: string;
@@ -1062,6 +1064,10 @@ export function TelemetryDashboard({ services, clients, focus }: Props) {
           </div>
         </div>
 
+        {backupClientFilter !== 'all' && (
+          <ClientBackupSummary services={services.filter(s => s.client_id === backupClientFilter)} />
+        )}
+
         {backups.length === 0 ? (
           <div className="bg-white rounded-xl border border-gray-200 p-12 text-center">
             <HardDrive className="w-12 h-12 text-gray-300 mx-auto mb-3" />
@@ -1100,7 +1106,13 @@ export function TelemetryDashboard({ services, clients, focus }: Props) {
                         <tr key={b.id} className="hover:bg-gray-50">
                           <td className="px-4 py-3 font-medium text-gray-900">{svc?.business_name || svc?.name || b.service_id.slice(0, 8)}</td>
                           <td className="px-4 py-3 text-gray-500 text-xs">{client?.company_name || '—'}</td>
-                          <td className="px-4 py-3 text-gray-600 font-mono text-xs">{b.job_name || '—'}</td>
+                          <td className="px-4 py-3 text-gray-600 font-mono text-xs">
+                            {b.job_name || '—'}
+                            {(() => { const g = groupLabelOf(svc, b.job_name); return g && (
+                              <div className={`font-sans text-[11px] mt-0.5 ${g.hidden ? 'text-gray-400' : 'text-sky-700'}`}>
+                                {g.hidden ? `oculto al cliente · ${g.label}` : `cliente ve: ${g.label}`}
+                              </div>); })()}
+                          </td>
                           <td className="px-4 py-3">
                             <span className={`inline-flex items-center gap-1.5 text-xs font-semibold ${
                               b.status === 'failed' ? 'text-red-600' :
@@ -1907,6 +1919,28 @@ function DiskSmartPanel({ disks }: { disks: DiskSmartEntry[] }) {
           </div>
         );
       })}
+    </div>
+  );
+}
+
+/** Resumen de respaldos del cliente, igual al de su portal (grupos y frecuencias, con historial por día). */
+function ClientBackupSummary({ services }: { services: Service[] }) {
+  const [rows, setRows] = useState<any[] | null>(null);
+  const ids = services.map(s => s.id).join(',');
+  useEffect(() => {
+    if (!ids) { setRows([]); return; }
+    supabase.from('service_backups').select('id,service_id,job_name,status,size_bytes,duration_seconds,backed_up_at,expected_interval_hours')
+      .in('service_id', ids.split(',')).order('backed_up_at', { ascending: false }).limit(600)
+      .then(({ data }) => setRows(data ?? []));
+  }, [ids]);
+  if (!rows) return <div className="text-sm text-gray-400 px-1">Cargando el resumen…</div>;
+  if (!rows.length) return null;
+  return (
+    <div className="rounded-xl bg-[#0B192C] p-4">
+      <p className="text-xs text-slate-400 mb-3">Así lo ve el cliente en su portal (agrupado según backup_groups de cada servicio).</p>
+      <ShareClientContext.Provider value={supabase}>
+        <BackupStatus services={services.filter(s => s.status === 'Active')} backups={rows} />
+      </ShareClientContext.Provider>
     </div>
   );
 }

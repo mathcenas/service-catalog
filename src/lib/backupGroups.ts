@@ -27,8 +27,9 @@ export function groupBackupsForClient<T extends BackupRow>(service: { id: string
     const name = b.job_name ?? '';
     const rule = rules.find(r => r.re.test(name));
     if (rule?.hidden) continue;
-    const freq = FREQ_LABEL.find(([re]) => re.test(name))?.[1];
-    if (!rule || freq === undefined) { out.push(b); continue; }
+    // Sin frecuencia en el nombre (Veeam, Kopia, Cobian…): la fila es solo el label del grupo
+    const freq = FREQ_LABEL.find(([re]) => re.test(name))?.[1] ?? '';
+    if (!rule) { out.push(b); continue; }
     const key = freq ? `${rule.label} · ${freq}` : rule.label;
     const day = new Date(b.backed_up_at).toLocaleDateString('en-CA', { timeZone: 'America/Montevideo' });
     if (!buckets.has(key)) buckets.set(key, new Map());
@@ -50,4 +51,14 @@ export function groupBackupsForClient<T extends BackupRow>(service: { id: string
     }
   }
   return out.sort((a, b) => b.backed_up_at.localeCompare(a.backed_up_at));
+}
+
+/** A qué grupo del resumen del cliente pertenece un trabajo (para identificarlo en la vista interna). */
+export function groupLabelOf(service: { specifications?: unknown } | undefined, jobName: string | null): { label: string; hidden: boolean } | null {
+  const groups = ((service?.specifications as Record<string, unknown> | null | undefined)?.backup_groups ?? []) as BackupGroup[];
+  if (!Array.isArray(groups) || !jobName) return null;
+  for (const g of groups) {
+    try { if (new RegExp(g.match, 'i').test(jobName)) return { label: g.label, hidden: !!g.hidden }; } catch { /* regex inválida */ }
+  }
+  return null;
 }
