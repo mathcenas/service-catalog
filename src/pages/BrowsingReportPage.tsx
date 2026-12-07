@@ -10,7 +10,8 @@ import { summarizeBlocks, type Beat } from '../components/share/BrowsingBlocks';
 type AppStat = { app: string; today: number; week: number; last: string | null; days: { day: string; n: number }[]; first_today?: string | null; last_today?: string | null; active_days?: number };
 type Device = { device: string; name: string; last_report: string; blocked: AppStat[]; allowed: AppStat[] };
 type Equipo = { name: string; user: string | null; office: string | null; license_ok: boolean | null; personal_license: boolean; copilot: boolean; last: string | null; source: 'agente' | 'inventario' };
-type Data = { client: string | null; label: string | null; share_path?: string | null; days: string[]; devices: Device[]; beats: Beat[]; equipos?: Equipo[] };
+type Licencia = { name: string; quantity: number; unit: string; kind: string; in_use: number };
+type Data = { client: string | null; label: string | null; share_path?: string | null; days: string[]; devices: Device[]; beats: Beat[]; equipos?: Equipo[]; licencias?: Licencia[] };
 
 const SUPABASE_URL = import.meta.env.VITE_SUPABASE_URL as string;
 const fmt = (n: number) => n.toLocaleString('es-UY');
@@ -34,6 +35,106 @@ function Bars({ days, tone }: { days: { day: string; n: number }[]; tone: 'block
       aria-label={days.map(d => `${dayLabel(d.day)}: ${d.n}`).join(', ')}>
       {days.map(d => <div key={d.day} title={`${dayLabel(d.day)}: ${d.n}`} className={`rounded-sm ${d.n ? color : 'bg-white/5'}`} style={{ height: `${Math.max(2, (d.n / max) * 32)}px` }} />)}
     </div>
+  );
+}
+
+// Tipo de Office para agrupar y filtrar: "Microsoft 365 Apps para empresas (…)" → "Microsoft 365 Apps para empresas"
+// Agrupado por familia: todo lo de suscripción va junto; las versiones de compra única, por año
+const officeKind = (e: Equipo) => {
+  const o = e.office ?? '';
+  if (!o) return 'Sin Office';
+  if (/365/.test(o)) return 'Microsoft 365';
+  const y = o.match(/\b(2010|2013|2016|2019|2021|2024)\b/);
+  if (y) return `Office ${y[1]}`;
+  if (/libreoffice/i.test(o)) return 'LibreOffice';
+  return o.replace(/\s*\(.*?\)\s*/g, ' ').trim();
+};
+// Versiones de Office que Microsoft ya no actualiza (2016 y 2019 dejaron de tener soporte en octubre de 2025)
+const OUT_OF_SUPPORT = new Set(['Office 2010', 'Office 2013', 'Office 2016', 'Office 2019']);
+
+function EquiposOffice({ equipos, licencias }: { equipos: Equipo[]; licencias: Licencia[] }) {
+  const [kind, setKind] = useState<string | null>(null);
+  const [q, setQ] = useState('');
+  const counts = new Map<string, number>();
+  for (const e of equipos) counts.set(officeKind(e), (counts.get(officeKind(e)) ?? 0) + 1);
+  const chips = [...counts.entries()].sort((a, b) => (a[0] === 'Sin Office' ? 1 : 0) - (b[0] === 'Sin Office' ? 1 : 0) || b[1] - a[1]);
+  const noLic = equipos.filter(e => e.license_ok === false).length;
+  const oldOffice = equipos.filter(e => OUT_OF_SUPPORT.has(officeKind(e))).length;
+  const personal = equipos.filter(e => e.personal_license).length;
+  const shown = equipos.filter(e => (!kind || officeKind(e) === kind)
+    && (!q || `${e.name} ${e.user ?? ''} ${e.office ?? ''}`.toLowerCase().includes(q.toLowerCase())));
+  const chip = (on: boolean) => `text-xs px-2.5 py-1 rounded-full border transition-colors ${on ? 'bg-[#06B6D4]/20 border-[#06B6D4]/60 text-white' : 'border-white/10 text-slate-300 hover:border-white/30'}`;
+  return (
+    <section className="bg-[#1E293B] rounded-xl border border-white/5 p-5 space-y-4">
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <h2 className="text-base font-semibold text-white">Equipos y Office</h2>
+        <span className="text-[11px] text-slate-500">{equipos.length} equipos</span>
+      </div>
+
+      {licencias.length > 0 && (
+        <div className="grid gap-2 sm:grid-cols-2">
+          {licencias.map(l => {
+            const over = l.in_use > l.quantity, free = l.quantity - l.in_use;
+            return (
+              <div key={l.name} className="rounded-lg bg-[#0B192C] border border-white/5 px-3 py-2">
+                <p className="text-xs text-slate-400 truncate" title={l.name}>{l.name}</p>
+                <p className="text-sm text-white tabular-nums">
+                  <span className={over ? 'text-amber-400 font-semibold' : 'font-semibold'}>{l.in_use}</span>
+                  <span className="text-slate-400"> en uso de {l.quantity}</span>
+                </p>
+                <p className={`text-[11px] ${over ? 'text-amber-400' : 'text-slate-500'}`}>
+                  {over ? `${l.in_use - l.quantity} más de las contratadas` : free > 0 ? `${free} disponibles` : 'todas en uso'}
+                </p>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      <div className="flex flex-wrap items-center gap-2">
+        <button className={chip(!kind)} onClick={() => setKind(null)}>Todos ({equipos.length})</button>
+        {chips.map(([k, n]) => (
+          <button key={k} className={chip(kind === k)} onClick={() => setKind(kind === k ? null : k)}>
+            {k} ({n}){OUT_OF_SUPPORT.has(k) && <span className="text-amber-400"> ·  sin soporte</span>}
+          </button>
+        ))}
+        <input value={q} onChange={e => setQ(e.target.value)} placeholder="Buscar equipo o usuario"
+          className="ml-auto bg-[#0B192C] border border-white/10 rounded-lg px-2.5 py-1 text-xs text-slate-200 placeholder:text-slate-500 w-44" />
+      </div>
+      {oldOffice > 0 && (
+        <p className="text-xs text-amber-400">
+          {oldOffice} {oldOffice === 1 ? 'equipo tiene' : 'equipos tienen'} una versión de Office que Microsoft ya no actualiza (2010 a 2019): conviene pasarlos a Microsoft 365 o a Office 2024.
+        </p>
+      )}
+      {(noLic > 0 || personal > 0) && (
+        <p className="text-xs text-amber-400">
+          {noLic > 0 && `${noLic} con la licencia sin activar`}{noLic > 0 && personal > 0 && ' · '}
+          {personal > 0 && `${personal} con una cuenta personal de Microsoft además de la de la empresa`}
+        </p>
+      )}
+
+      <ul className="divide-y divide-white/5">
+        {shown.map(e => (
+          <li key={e.name} className="py-2.5 flex flex-wrap items-start gap-x-4 gap-y-1">
+            <div className="flex-1 min-w-[10rem]">
+              <p className="text-sm font-medium text-white font-mono">{e.name}</p>
+              <p className="text-xs text-slate-400">{e.user ? `Usuario: ${e.user}` : 'Sin usuario registrado'}</p>
+            </div>
+            <div className="min-w-[12rem] text-right">
+              <p className="text-sm text-slate-200">{e.office || 'Sin Office detectado'}
+                {e.copilot && <span className="ml-1.5 text-[10px] bg-purple-500/20 text-purple-300 font-semibold px-1.5 py-0.5 rounded-full">Copilot</span>}</p>
+              <p className="text-xs">
+                {e.license_ok === true && <span className="text-emerald-400">Licencia activa</span>}
+                {e.license_ok === false && <span className="text-amber-400">Licencia sin activar</span>}
+                {e.personal_license && <span className="text-amber-400">{e.license_ok !== null ? ' · ' : ''}también tiene una cuenta personal de Microsoft</span>}
+                {e.last && <span className="text-slate-500">{e.license_ok !== null || e.personal_license ? ' · ' : ''}visto {new Date(e.last).toLocaleDateString('es-UY')}</span>}
+              </p>
+            </div>
+          </li>
+        ))}
+        {!shown.length && <li className="py-3 text-sm text-slate-400">Ningún equipo con ese filtro.</li>}
+      </ul>
+    </section>
   );
 }
 
@@ -141,34 +242,7 @@ export function BrowsingReportPage({ token }: { token: string }) {
           ))}
           </div>
           <div className="space-y-6 min-w-0">
-          {!!data?.equipos?.length && (
-            <section className="bg-[#1E293B] rounded-xl border border-white/5 p-5 space-y-3">
-              <div className="flex flex-wrap items-baseline justify-between gap-2">
-                <h2 className="text-base font-semibold text-white">Equipos y Office</h2>
-                <span className="text-[11px] text-slate-500">{data.equipos.length} equipos</span>
-              </div>
-              <ul className="divide-y divide-white/5">
-                {data.equipos.map(e => (
-                  <li key={e.name} className="py-2.5 flex flex-wrap items-start gap-x-4 gap-y-1">
-                    <div className="flex-1 min-w-[10rem]">
-                      <p className="text-sm font-medium text-white font-mono">{e.name}</p>
-                      <p className="text-xs text-slate-400">{e.user ? `Usuario: ${e.user}` : 'Sin usuario registrado'}</p>
-                    </div>
-                    <div className="min-w-[12rem] text-right">
-                      <p className="text-sm text-slate-200">{e.office || 'Sin Office detectado'}
-                        {e.copilot && <span className="ml-1.5 text-[10px] bg-purple-500/20 text-purple-300 font-semibold px-1.5 py-0.5 rounded-full">Copilot</span>}</p>
-                      <p className="text-xs">
-                        {e.license_ok === true && <span className="text-emerald-400">Licencia activa</span>}
-                        {e.license_ok === false && <span className="text-amber-400">Licencia sin activar</span>}
-                        {e.personal_license && <span className="text-amber-400">{e.license_ok !== null ? ' · ' : ''}también tiene una cuenta personal de Microsoft</span>}
-                        {e.last && <span className="text-slate-500">{e.license_ok !== null || e.personal_license ? ' · ' : ''}visto {new Date(e.last).toLocaleDateString('es-UY')}</span>}
-                      </p>
-                    </div>
-                  </li>
-                ))}
-              </ul>
-            </section>
-          )}
+          {!!data?.equipos?.length && <EquiposOffice equipos={data.equipos} licencias={data.licencias ?? []} />}
           </div>
         </div>
 

@@ -30,9 +30,12 @@ Deno.serve(async (req: Request) => {
 
   const supabase = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
   const { data: tk } = await supabase.from("browsing_report_tokens")
-    .select("client_id, label, revoked, clients(company_name)").eq("token", token).maybeSingle();
+    .select("client_id, label, revoked, hidden_devices, clients(company_name)").eq("token", token).maybeSingle();
   if (!tk || tk.revoked) return json({ error: "Enlace inválido" }, 404);
   const client = (tk as any).clients?.company_name ?? null;
+  // Equipos ocultos para esta página (servidores, pruebas): por nombre o IP, sin importar mayúsculas
+  const hidden = new Set(((tk as any).hidden_devices ?? []).map((x: string) => String(x).trim().toUpperCase()));
+  const isHidden = (...names: unknown[]) => names.some(n => n && hidden.has(String(n).trim().toUpperCase()));
 
   // Link al portal del cliente (el compartido, completo y vigente), para "ver tu infraestructura actual"
   const { data: shares } = await supabase.from("client_share_tokens")
@@ -46,7 +49,7 @@ Deno.serve(async (req: Request) => {
   const since = new Date(Date.now() - 8 * 86_400_000).toISOString();
   const days = Array.from({ length: 7 }, (_, i) => dayOf(new Date(Date.now() - (6 - i) * 86_400_000).toISOString()));
   const today = days[6];
-  if (!ids.length) return json({ client, label: tk.label, share_path, days, devices: [], beats: [], equipos: [] });
+  if (!ids.length) return json({ client, label: tk.label, share_path, days, devices: [], beats: [], equipos: [], licencias: [] });
 
   // Reportes de apps: router hasta 288 por día, cada PC hasta 144; se leen por páginas (la API corta en 1000 filas)
   const appRows: any[] = [];
@@ -78,7 +81,7 @@ Deno.serve(async (req: Request) => {
     const day = dayOf(r.received_at);
     for (const p of list) {
       const dev = String(p?.device ?? "");
-      if (!dev) continue;
+      if (!dev || isHidden(dev, p?.device_name)) continue;
       // Un equipo por nombre: la misma PC con varias IP (Wi-Fi y cable) se muestra una sola vez
       const key = String(p.device_name || dev).trim().toLowerCase();
       const d = devs.get(key) ?? { device: dev, name: String(p.device_name ?? ""), blocked: new Map(), allowed: new Map(), lastReport: r.received_at };
@@ -123,6 +126,7 @@ Deno.serve(async (req: Request) => {
   const pcs = new Map<string, Record<string, unknown>>();
   const key = (h: string) => h.trim().toUpperCase().split(".")[0];
   for (const r of (dr ?? []) as any[]) {
+    if (isHidden(r.hostname)) continue;
     const lic = r.office_license ?? {};
     pcs.set(key(r.hostname), {
       name: key(r.hostname), user: r.local_user ?? null, office: lic.product || r.office || null,
@@ -133,11 +137,20 @@ Deno.serve(async (req: Request) => {
   }
   for (const r of ((me?.[0] as any)?.data?.rows ?? []) as any[]) {
     const k = key(String(r.computer ?? ""));
-    if (!k || pcs.has(k)) continue;
+    if (!k || pcs.has(k) || isHidden(k)) continue;
     pcs.set(k, { name: k, user: r.loggedOnUser ?? null, office: (r.suites ?? []).join(", ") || null, license_ok: null,
       personal_license: false, copilot: !!r.hasCopilot, last: null, source: "inventario" });
   }
   const equipos = [...pcs.values()].sort((a, b) => String(a.name).localeCompare(String(b.name)));
 
-  return json({ client, label: tk.label, share_path, days, devices, beats, equipos });
+  // Licencias vinculadas al inventario: contratadas y en uso (sin nombres)
+  const { data: lics } = await supabase.from("client_licenses")
+    .select("id, software_name, quantity, quantity_label, usage_kind").eq("client_id", tk.client_id).not("usage_kind", "is", null);
+  const { data: usage } = await supabase.rpc("license_usage", { p_client: tk.client_id });
+  const inUse = new Map(((usage ?? []) as { license_id: string; in_use: number }[]).map(u => [u.license_id, u.in_use]));
+  const licencias = ((lics ?? []) as any[]).map(l => ({
+    name: l.software_name, quantity: l.quantity, unit: l.quantity_label, kind: l.usage_kind, in_use: inUse.get(l.id) ?? 0,
+  }));
+
+  return json({ client, label: tk.label, share_path, days, devices, beats, equipos, licencias });
 });

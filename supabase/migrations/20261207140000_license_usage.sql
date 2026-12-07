@@ -59,4 +59,7 @@ $$;
 REVOKE ALL ON FUNCTION public.license_usage_for_share(text) FROM public;
 GRANT EXECUTE ON FUNCTION public.license_usage_for_share(text) TO anon, authenticated;
 REVOKE ALL ON FUNCTION public.license_usage(uuid) FROM public, anon;
-GRANT EXECUTE ON FUNCTION public.license_usage(uuid) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.license_usage(uuid) TO authenticated, service_role;
+
+-- /filtros/<token>: equipos que no se muestran (servidores, equipos de prueba)
+ALTER TABLE browsing_report_tokens ADD COLUMN IF NOT EXISTS hidden_devices text[] NOT NULL DEFAULT '{}';
