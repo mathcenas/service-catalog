@@ -23,7 +23,9 @@ type Row = {
 
 const ipNum = (ip: string) => ip.split('.').reduce((n, x) => n * 256 + (parseInt(x) || 0), 0);
 const portLabel = (p?: string) => !p ? '' : p === 'bridge' ? 'Wi-Fi del router' : /^ether|^sfp/.test(p) ? `Cable · ${p}` : p;
-const hostKey = (h: string) => (h || '').trim().toUpperCase().split('.')[0];
+// Nombre de equipo comparable: sin dominio y cortado a 15 caracteres (el NAS ve el nombre NetBIOS, que Windows corta
+// a 15: "hp-labplantabaj" es "hp-labplantabaja")
+const hostKey = (h: string) => (h || '').trim().toUpperCase().split('.')[0].slice(0, 15);
 const daysAgo = (iso: string | null) => iso ? Math.floor((Date.now() - new Date(iso).getTime()) / 86_400_000) : null;
 
 export function NetworkInventoryView() {
@@ -68,8 +70,11 @@ export function NetworkInventoryView() {
       const { data: imp } = await supabase.from('inventory_imports').select('type, imported_at, data').eq('client_id', clientId)
         .in('type', ['managengine', 'entra']).order('imported_at', { ascending: false });
       const lastOf = (t: string) => ((imp ?? []) as { type: string; data: any }[]).find(i => i.type === t)?.data;
-      const me = lastOf('managengine');
-      setMeHosts(me ? new Set(((me.rows ?? []) as { computer: string }[]).map(r => hostKey(r.computer))) : null);
+      // ManageEngine: todos los CSV de los 30 días anteriores al último (a veces se exportan dos reportes distintos)
+      const meImports = ((imp ?? []) as { type: string; imported_at: string; data: any }[]).filter(i => i.type === 'managengine');
+      const meCut = meImports[0] ? new Date(meImports[0].imported_at).getTime() - 30 * 86_400_000 : 0;
+      setMeHosts(meImports.length ? new Set(meImports.filter(i => new Date(i.imported_at).getTime() >= meCut)
+        .flatMap(i => ((i.data?.rows ?? []) as { computer: string }[]).map(r => hostKey(r.computer)))) : null);
       setEntraHosts((((lastOf('entra')?.entraDevices ?? []) as { deviceName: string; trustType?: string }[])).map(d => hostKey(d.deviceName)));
       setNet((nd ?? []) as unknown as NetDev[]);
       setReps((dr ?? []) as DevRep[]);
