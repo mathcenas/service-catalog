@@ -464,8 +464,19 @@ Deno.serve(async (req) => {
     const openFor = openH < 48 ? `${openH} h` : `${Math.round(openH / 24)} días`;
     // Más de un día abierta: hoy nada se arregla solo, así que alguien trabajó en ella (respaldo a
     // mano, actualización…). Se carga 1 h si la tarea no tiene horas; las cargadas a mano no se tocan.
-    const workHours = openH > WORKED_AFTER_HOURS ? 1 : 0;
-    const note = `Resuelto: la alerta desapareció. Abierta el ${fmtUY(row.opened_at)}, última vez vista el ${fmtUY(row.last_seen_at)} (estuvo abierta ${openFor}).${workHours ? " Se cargó 1 h de trabajo." : ""} Cierre automático de Service Catalog.`;
+    // Trabajo de respaldo dado de baja (ya no queda ningún registro con ese nombre, ej. se borraron los
+    // de un trabajo eliminado o renombrado): no se arregló nada, no se cargan horas.
+    let retiredJob = false;
+    const jm = String(row.alert_key).match(/^backup-job:([0-9a-f-]{36}):(.+)$/);
+    if (jm) {
+      const { count } = await supabase.from("service_backups").select("id", { count: "exact", head: true })
+        .eq("service_id", jm[1]).eq("job_name", jm[2]);
+      retiredJob = (count ?? 0) === 0;
+    }
+    const workHours = !retiredJob && openH > WORKED_AFTER_HOURS ? 1 : 0;
+    const note = retiredJob
+      ? `Cerrado: el trabajo "${jm![2]}" se dio de baja (ya no reporta y se quitó su historial). Abierta el ${fmtUY(row.opened_at)}. Sin horas. Cierre automático de Service Catalog.`
+      : `Resuelto: la alerta desapareció. Abierta el ${fmtUY(row.opened_at)}, última vez vista el ${fmtUY(row.last_seen_at)} (estuvo abierta ${openFor}).${workHours ? " Se cargó 1 h de trabajo." : ""} Cierre automático de Service Catalog.`;
     if (row.tt_task_id && TT_API_KEY && TT_BASE) {
       const r = await resolveTaskInTracker(row.tt_task_id, note, TT_API_KEY, TT_BASE, workHours || undefined);
       if (!r.ok) {
