@@ -64,7 +64,7 @@ Deno.serve(async (req: Request) => {
   }
 
   // equipo → { bloqueadas, permitidas } → app → día → minutos distintos
-  const devs = new Map<string, { device: string; name: string; ips: Set<string>; blocked: Map<string, AppAgg>; allowed: Map<string, AppAgg>; lastReport: string }>();
+  const devs = new Map<string, { device: string; name: string; ips: Set<string>; curIps: Set<string>; curAt: string; blocked: Map<string, AppAgg>; allowed: Map<string, AppAgg>; lastReport: string }>();
   const add = (m: Map<string, AppAgg>, app: string, day: string, mins: string[], at: string) => {
     const a = m.get(app) ?? { app, minutes: new Map(), last: null };
     const set = a.minutes.get(day) ?? new Set<string>();
@@ -84,9 +84,12 @@ Deno.serve(async (req: Request) => {
       if (!dev || isHidden(dev, p?.device_name)) continue;
       // Un equipo por nombre: la misma PC con varias IP (Wi-Fi y cable) se muestra una sola vez
       const key = String(p.device_name || dev).trim().toLowerCase();
-      const d = devs.get(key) ?? { device: dev, name: String(p.device_name ?? ""), ips: new Set<string>(), blocked: new Map(), allowed: new Map(), lastReport: r.received_at };
+      const d = devs.get(key) ?? { device: dev, name: String(p.device_name ?? ""), ips: new Set<string>(), curIps: new Set<string>(), curAt: "", blocked: new Map(), allowed: new Map(), lastReport: r.received_at };
       d.lastReport = r.received_at;
       d.ips.add(dev);
+      // IPs del último reporte: lo que el filtro abarca hoy (las de días anteriores pueden ya no estar en la regla)
+      if (d.curAt !== r.received_at) { d.curIps = new Set(); d.curAt = r.received_at; }
+      d.curIps.add(dev);
       if (p.device_name) d.name = String(p.device_name);
       for (const b of Array.isArray(p.blocked) ? p.blocked : []) if (b?.app) add(d.blocked, String(b.app), day, (b.minutes ?? []).map(String), r.received_at);
       for (const b of Array.isArray(p.allowed) ? p.allowed : []) if (b?.app) add(d.allowed, String(b.app), day, (b.minutes ?? []).map(String), r.received_at);
@@ -171,8 +174,8 @@ Deno.serve(async (req: Request) => {
     for (const ip of d.ips ?? []) if (d.in_network || !ipToPc.has(ip)) ipToPc.set(ip, key(nm));
   }
   const devices = [...devs.values()].map(d => {
-    const pcsOf = [...new Set([...d.ips].map(ip => ipToPc.get(ip)).filter(Boolean))] as string[];
-    return { device: d.device, name: d.name, pcs: pcsOf, ips: [...d.ips].sort(), last_report: d.lastReport,
+    const pcsOf = [...new Set([...d.curIps].map(ip => ipToPc.get(ip)).filter(Boolean))] as string[];
+    return { device: d.device, name: d.name, pcs: pcsOf, ips: [...d.curIps].sort(), last_report: d.lastReport,
       blocked: summarize(d.blocked), allowed: summarize(d.allowed) };
   });
 
