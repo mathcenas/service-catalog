@@ -327,6 +327,10 @@ export type ClientLicense = {
   updated_at: string;
   /** Última renovación registrada con el botón Renovar (aviso "Licencia renovada") */
   last_renewed_at?: string | null;
+  /** Cómo se cuenta el uso con el inventario de equipos (license_usage): m365 por usuario, Familia, antivirus */
+  usage_kind?: 'm365' | 'm365_personal' | 'antivirus' | null;
+  /** Tenant/dominio de M365 o parte del nombre del antivirus; vacío = cualquiera */
+  usage_match?: string | null;
 };
 
 export type ServiceHeartbeat = {

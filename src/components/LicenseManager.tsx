@@ -26,6 +26,7 @@ export function LicenseManager({ clients, services }: Props) {
   const { user } = useAuth();
   const [licenses, setLicenses] = useState<ClientLicense[]>([]);
   const [loading, setLoading] = useState(true);
+  const [usage, setUsage] = useState<Map<string, { in_use: number; used_by: string[] }>>(new Map());
   const [showForm, setShowForm] = useState(false);
   const [editing, setEditing] = useState<ClientLicense | null>(null);
   const [filterClient, setFilterClient] = useState<string>('all');
@@ -37,7 +38,7 @@ export function LicenseManager({ clients, services }: Props) {
 
   const [form, setForm] = useState({
     client_id: '', service_id: '', software_name: '', license_key: '',
-    quantity: '1', quantity_label: 'Licenses', expiration_date: '',
+    quantity: '1', quantity_label: 'Licenses', expiration_date: '', usage_kind: '', usage_match: '',
     billing_cycle: 'Annually', cost: '', currency: 'USD',
     paid_by: '' as string, payment_card_last4: '', notes: '',
   });
@@ -50,6 +51,12 @@ export function LicenseManager({ clients, services }: Props) {
       .order('expiration_date', { ascending: true, nullsFirst: false });
     setLicenses(data || []);
     setLoading(false);
+    // Uso según el inventario de equipos (device-report), por cliente con licencias vinculadas
+    const clientsWithUsage = [...new Set((data || []).filter(l => l.usage_kind).map(l => l.client_id))];
+    const res = await Promise.all(clientsWithUsage.map(c => supabase.rpc('license_usage', { p_client: c })));
+    const m = new Map<string, { in_use: number; used_by: string[] }>();
+    for (const r of res) for (const u of (r.data ?? []) as { license_id: string; in_use: number; used_by: string[] }[]) m.set(u.license_id, u);
+    setUsage(m);
   };
 
   useEffect(() => { load(); }, []);
@@ -65,7 +72,7 @@ export function LicenseManager({ clients, services }: Props) {
 
   const resetForm = () => {
     setNotifyOnEdit(true);
-    setForm({ client_id: '', service_id: '', software_name: '', license_key: '', quantity: '1', quantity_label: 'Licenses', expiration_date: '', billing_cycle: 'Annually', cost: '', currency: 'USD', paid_by: '', payment_card_last4: '', notes: '' });
+    setForm({ client_id: '', service_id: '', software_name: '', license_key: '', quantity: '1', quantity_label: 'Licenses', expiration_date: '', usage_kind: '', usage_match: '', billing_cycle: 'Annually', cost: '', currency: 'USD', paid_by: '', payment_card_last4: '', notes: '' });
     setEditing(null);
     setShowForm(false);
   };
@@ -85,6 +92,8 @@ export function LicenseManager({ clients, services }: Props) {
       paid_by: lic.paid_by || '',
       payment_card_last4: lic.payment_card_last4 || '',
       notes: lic.notes || '',
+      usage_kind: lic.usage_kind || '',
+      usage_match: lic.usage_match || '',
     });
     setEditing(lic);
     setShowForm(true);
@@ -109,6 +118,8 @@ export function LicenseManager({ clients, services }: Props) {
       paid_by: form.paid_by || null,
       payment_card_last4: form.payment_card_last4.trim() || null,
       notes: form.notes.trim() || null,
+      usage_kind: (form.usage_kind || null) as ClientLicense['usage_kind'],
+      usage_match: form.usage_match.trim() || null,
     };
 
     const now = new Date().toISOString();
@@ -367,6 +378,24 @@ export function LicenseManager({ clients, services }: Props) {
                   </select>
                 </div>
               </div>
+              <div className="grid grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-sm font-medium text-gray-700 mb-1">Contar uso con el inventario</label>
+                  <select value={form.usage_kind} onChange={e => setForm({ ...form, usage_kind: e.target.value })}
+                    className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 outline-none">
+                    <option value="">No contar</option>
+                    <option value="m365">Microsoft 365 de empresa (usuarios)</option>
+                    <option value="m365_personal">Microsoft 365 Familia / personal (equipos)</option>
+                    <option value="antivirus">Antivirus (equipos)</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-sm font-medium text-gray-700 mb-1">Tenant / dominio / producto</label>
+                  <input type="text" value={form.usage_match} onChange={e => setForm({ ...form, usage_match: e.target.value })}
+                    placeholder={form.usage_kind === 'antivirus' ? 'ej. ESET' : 'ej. empresa.onmicrosoft.com'}
+                    className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 outline-none" />
+                </div>
+              </div>
               <div>
                 <label className="block text-sm font-medium text-gray-700 mb-1">Notes</label>
                 <textarea value={form.notes} onChange={e => setForm({ ...form, notes: e.target.value })} rows={2}
@@ -419,7 +448,20 @@ export function LicenseManager({ clients, services }: Props) {
                     </td>
                     <td className="px-4 py-3 text-gray-700">{getClientName(lic.client_id)}</td>
                     <td className="px-4 py-3 text-gray-600 text-xs">{getServiceName(lic.service_id) || '--'}</td>
-                    <td className="px-4 py-3 text-gray-700">{lic.quantity} {lic.quantity_label}</td>
+                    <td className="px-4 py-3 text-gray-700">
+                      {lic.quantity} {lic.quantity_label}
+                      {lic.usage_kind && (() => {
+                        const u = usage.get(lic.id);
+                        const n = u?.in_use ?? 0;
+                        const cls = n > lic.quantity ? 'text-red-600' : n < lic.quantity ? 'text-amber-600' : 'text-emerald-600';
+                        return (
+                          <div className={`text-xs mt-0.5 ${cls}`} title={u?.used_by?.join('\n') || 'Sin equipos reportando todavía'}>
+                            {n} en uso{n > lic.quantity ? ` · faltan ${n - lic.quantity}` : n < lic.quantity ? ` · ${lic.quantity - n} sin usar` : ''}
+                            {!!u?.used_by?.length && <div className="text-[11px] text-gray-400 truncate max-w-[220px]">{u.used_by.join(', ')}</div>}
+                          </div>
+                        );
+                      })()}
+                    </td>
                     <td className="px-4 py-3 text-gray-600">{lic.billing_cycle}</td>
                     <td className="px-4 py-3">
                       {expiryBadge(lic.expiration_date)}
