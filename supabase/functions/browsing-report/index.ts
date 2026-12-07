@@ -117,7 +117,7 @@ Deno.serve(async (req: Request) => {
   // Equipos del cliente: reporte del agente (device_reports) y, para los que no reportan, el último CSV de
   // ManageEngine importado en el inventario. Solo nombre, usuario de Windows, Office/licencia y última vez visto.
   const { data: dr } = await supabase.from("device_reports")
-    .select("hostname, ip, local_user, m365_user, office, office_license, has_copilot, reported_at, hardware")
+    .select("hostname, local_user, m365_user, office, office_license, has_copilot, reported_at, hardware")
     .eq("client_id", tk.client_id).order("hostname");
   const { data: me } = await supabase.from("inventory_imports")
     .select("data").eq("client_id", tk.client_id).eq("type", "managengine").order("imported_at", { ascending: false }).limit(1);
@@ -161,29 +161,17 @@ Deno.serve(async (req: Request) => {
     };
   });
 
-  // Qué PC es cada equipo del router: primero por la MAC que el router vio en esa IP contra las placas que
-  // informa el agente (2.1.6); si no, por la IP que informa el agente (puede quedar vieja si el DHCP la cambió).
-  // Así "PC Canada" muestra a qué equipo corresponde.
-  const ipToPc = new Map<string, string>(), macToPc = new Map<string, string>();
-  for (const r of (dr ?? []) as any[]) {
-    if (isHidden(r.hostname)) continue;
-    if (r.ip) ipToPc.set(String(r.ip), key(r.hostname));
-    for (const n of (r.hardware?.nics ?? []) as any[]) {
-      if (n?.ip) ipToPc.set(String(n.ip), key(r.hostname));
-      if (n?.mac) macToPc.set(String(n.mac).toUpperCase(), key(r.hostname));
-    }
-  }
-  const allIps = [...new Set([...devs.values()].flatMap(d => [...d.ips]))];
-  const ipMac = new Map<string, string>();
-  if (allIps.length) {
-    // Los equipos de red se guardan por sitio del cliente
-    const { data: sites } = await supabase.from("sites").select("id").eq("client_id", tk.client_id);
-    const { data: nd } = await supabase.from("net_devices").select("ip_address, mac_address, last_seen")
-      .in("site_id", (sites ?? []).map((x: { id: string }) => x.id)).in("ip_address", allIps).order("last_seen", { ascending: true });
-    for (const n of (nd ?? []) as any[]) if (n.mac_address) ipMac.set(String(n.ip_address), String(n.mac_address).toUpperCase());
+  // Qué PC es cada equipo del router: la ficha única de equipos (client_devices) ya cruzó MAC, nombre e IP de
+  // todas las fuentes. Así "PC Canada" muestra a qué equipo corresponde.
+  const { data: cd } = await supabase.rpc("client_devices", { p_client: tk.client_id });
+  const ipToPc = new Map<string, string>();
+  for (const d of (cd ?? []) as { device_key: string; name: string | null; hostname: string | null; ips: string[]; in_network: boolean }[]) {
+    const nm = d.hostname ?? (d.device_key.startsWith("pc:") ? d.name : null);
+    if (!nm || isHidden(nm)) continue;
+    for (const ip of d.ips ?? []) if (d.in_network || !ipToPc.has(ip)) ipToPc.set(ip, key(nm));
   }
   const devices = [...devs.values()].map(d => {
-    const pcsOf = [...new Set([...d.ips].map(ip => macToPc.get(ipMac.get(ip) ?? "") ?? ipToPc.get(ip)).filter(Boolean))] as string[];
+    const pcsOf = [...new Set([...d.ips].map(ip => ipToPc.get(ip)).filter(Boolean))] as string[];
     return { device: d.device, name: d.name, pcs: pcsOf, ips: [...d.ips].sort(), last_report: d.lastReport,
       blocked: summarize(d.blocked), allowed: summarize(d.allowed) };
   });
