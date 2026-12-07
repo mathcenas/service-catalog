@@ -394,7 +394,7 @@ export function VpsMapView() {
                   <p className="text-xs text-gray-500">{ROLE_LABEL[sel.role]}{sel.roleGuessed ? ' (detectado por el nombre)' : ''} · {sel.stateText || '—'}</p>
                 </div>
                 <span className={`shrink-0 text-xs rounded-full px-2 py-0.5 border ${sel.state === 'down' ? 'bg-red-50 text-red-700 border-red-200' : sel.state === 'up' ? 'bg-emerald-50 text-emerald-700 border-emerald-200' : 'bg-gray-50 text-gray-500 border-gray-200'}`}>
-                  {sel.state === 'down' ? 'caído' : sel.state === 'up' ? 'en marcha' : '—'}
+                  {sel.state === 'down' ? 'caído' : sel.state === 'up' ? 'en marcha' : sel.peer ? 'desconectado' : '—'}
                 </span>
               </div>
               {sel.peer && (
@@ -552,10 +552,10 @@ function MapNodeShape({ n, selected, onPointerDown, inCatalog, appsCount }: { n:
   const [bx, by] = iso(n.x + BOX.w, n.y, BOX.h);
   const [ax, ay] = iso(n.x, n.y + BOX.d, BOX.h);
   return (
-    <g {...common}>
+    <g {...common} opacity={n.state === 'unknown' && n.peer ? 0.5 : undefined}>
       {shape}
       <text x={tx} y={ty - 1} textAnchor="middle" fontSize={10} fontWeight={700} fontFamily="ui-monospace, monospace" fill={line}>{label}</text>
-      <text x={tx} y={ty + 10} textAnchor="middle" fontSize={8.5} fontFamily="ui-monospace, monospace" fill={line} opacity={0.75}>{n.state === 'down' ? '✕ caído' : n.sub}</text>
+      <text x={tx} y={ty + 10} textAnchor="middle" fontSize={8.5} fontFamily="ui-monospace, monospace" fill={line} opacity={0.75}>{n.state === 'down' ? '✕ caído' : n.state === 'unknown' && n.peer ? 'desconectado' : n.sub}</text>
       {inCatalog && <circle cx={bx} cy={by - 2} r={5} fill="#10B981" stroke={line} strokeWidth={1.2}><title>En el catálogo</title></circle>}
       {appsCount > 0 && (
         <g>

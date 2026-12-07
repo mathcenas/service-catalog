@@ -94,9 +94,12 @@ export function buildMap(opts: {
       const id = `ts:${p.name}`;
       const svc = p.ip ? opts.tsIpToService[p.ip] : undefined;
       const o = ov.get(id);
+      // Desconectado = caído solo si es un servicio del catálogo (un servidor). Laptops y celulares de la
+      // red Tailscale (una Mac, un iPhone) se apagan todos los días: se muestran grises, no en rojo.
+      const isServer = !!(o?.service_id ?? svc?.id);
       add({
         id, label: svc?.name ?? p.name, sub: `${p.os ?? 'equipo'} · ${p.ip ?? ''}`, role: 'remote', roleGuessed: false,
-        state: p.online ? 'up' : 'down',
+        state: p.online ? 'up' : isServer ? 'down' : 'unknown',
         stateText: p.online ? 'conectado' : `desconectado${p.last_seen ? ` · visto ${new Date(p.last_seen).toLocaleDateString('es-UY')}` : ''}`,
         serviceId: o?.service_id ?? svc?.id ?? null, peer: p,
       });

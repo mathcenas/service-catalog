@@ -95,6 +95,9 @@ const ROADMAP_META: Record<RoadmapStatus, { color: string; bg: string; label: st
 
 export function SharePage({ token }: Props) {
   const [client, setClient] = useState<Client | null>(null);
+  // Página "Tus equipos" del cliente (/filtros/<token>): equipos, Office/licencias y filtros de navegación
+  const [equiposToken, setEquiposToken] = useState<string | null>(null);
+
   const [services, setServices] = useState<Service[]>([]);
   const [projects, setProjects] = useState<Project[]>([]);
   const [serviceTypes, setServiceTypes] = useState<ServiceType[]>([]);
@@ -136,6 +139,11 @@ export function SharePage({ token }: Props) {
   // Cliente propio del portal: manda el token en `x-share-token`, que las políticas
   // RLS anon exigen (sin él, o con el token de otro cliente, las tablas vienen vacías).
   const shareClient = useMemo(() => createShareClient(token), [token]);
+  useEffect(() => {
+    if (!token) return;
+    shareClient.rpc('client_page_token_for_share', { p_token: token })
+      .then(({ data }: { data: unknown }) => setEquiposToken(typeof data === 'string' ? data : null));
+  }, [token, shareClient]);
 
   useEffect(() => {
     const supabase = shareClient;
@@ -398,6 +406,12 @@ export function SharePage({ token }: Props) {
             {(supportHours.length > 0 || roadmap.some(r => r.amount_type === 'hours' && r.amount && r.amount > 0)) && <NavBtn active={section === 'hours'} onClick={() => setSection('hours')}>Hours</NavBtn>}
             <NavBtn active={section === 'support'} onClick={() => setSection('support')}>Support</NavBtn>
             <NavBtn active={section === 'referencias'} onClick={() => setSection('referencias')}>Referencias</NavBtn>
+            {equiposToken && (
+              <a href={`/filtros/${equiposToken}`}
+                className="px-3 py-1.5 rounded-lg text-sm font-medium whitespace-nowrap text-brand-accent hover:bg-brand-accent/10 transition-colors">
+                Tus equipos ↗
+              </a>
+            )}
           </div>
         </nav>
 

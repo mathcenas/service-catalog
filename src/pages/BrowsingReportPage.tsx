@@ -1,15 +1,16 @@
 import { useEffect, useState } from 'react';
-import { ArrowRight, CheckCircle2, LayoutDashboard, ShieldBan } from 'lucide-react';
+import { ArrowRight, CheckCircle2, LayoutDashboard, Monitor, ShieldBan } from 'lucide-react';
 import { summarizeBlocks, type Beat } from '../components/share/BrowsingBlocks';
 
-// /filtros/<token>: página propia de un cliente con las apps que se le bloquean a cada equipo (y cuántas
-// veces se intentó abrirlas) y las apps de trabajo que sí usa (cuánto tiempo). Aparte del portal compartido,
-// que ven varias personas. Los datos vienen de la función browsing-report (mk-apps-report.rsc cada 5 min):
+// /filtros/<token> ("Tus equipos"): página propia de un cliente con sus equipos (Office y licencia), las apps
+// que se le bloquean a cada equipo (y cuántas veces se intentó abrirlas) y las que usa. Se llega también desde
+// el portal compartido. Los datos vienen de la función browsing-report (mk-apps-report.rsc cada 5 min):
 // solo nombres de apps, nunca dominios ni el resto de la navegación.
 
 type AppStat = { app: string; today: number; week: number; last: string | null; days: { day: string; n: number }[]; first_today?: string | null; last_today?: string | null; active_days?: number };
 type Device = { device: string; name: string; last_report: string; blocked: AppStat[]; allowed: AppStat[] };
-type Data = { client: string | null; label: string | null; share_path?: string | null; days: string[]; devices: Device[]; beats: Beat[] };
+type Equipo = { name: string; user: string | null; office: string | null; license_ok: boolean | null; personal_license: boolean; copilot: boolean; last: string | null; source: 'agente' | 'inventario' };
+type Data = { client: string | null; label: string | null; share_path?: string | null; days: string[]; devices: Device[]; beats: Beat[]; equipos?: Equipo[] };
 
 const SUPABASE_URL = import.meta.env.VITE_SUPABASE_URL as string;
 const fmt = (n: number) => n.toLocaleString('es-UY');
@@ -63,8 +64,8 @@ export function BrowsingReportPage({ token }: { token: string }) {
             <span className="text-[#06B6D4] font-bold text-xs tracking-widest">CENAS IT</span>
           </div>
           <h1 className="text-2xl font-bold text-white text-balance pt-3 flex items-center gap-2">
-            <ShieldBan className="w-6 h-6 text-[#06B6D4] shrink-0" aria-hidden="true" />
-            Filtros de navegación
+            <Monitor className="w-6 h-6 text-[#06B6D4] shrink-0" aria-hidden="true" />
+            Tus equipos
           </h1>
           {data && <p className="text-sm text-slate-400">{data.label || data.client}</p>}
         </header>
@@ -76,6 +77,35 @@ export function BrowsingReportPage({ token }: { token: string }) {
           </div>
         )}
         {!data && !error && <div className="flex justify-center py-16"><div className="animate-spin rounded-full h-10 w-10 border-b-2 border-[#06B6D4]" /></div>}
+
+        {!!data?.equipos?.length && (
+          <section className="bg-[#1E293B] rounded-xl border border-white/5 p-5 space-y-3">
+            <div className="flex flex-wrap items-baseline justify-between gap-2">
+              <h2 className="text-base font-semibold text-white">Equipos y Office</h2>
+              <span className="text-[11px] text-slate-500">{data.equipos.length} equipos</span>
+            </div>
+            <ul className="divide-y divide-white/5">
+              {data.equipos.map(e => (
+                <li key={e.name} className="py-2.5 flex flex-wrap items-start gap-x-4 gap-y-1">
+                  <div className="flex-1 min-w-[10rem]">
+                    <p className="text-sm font-medium text-white font-mono">{e.name}</p>
+                    <p className="text-xs text-slate-400">{e.user ? `Usuario: ${e.user}` : 'Sin usuario registrado'}</p>
+                  </div>
+                  <div className="min-w-[12rem] text-right">
+                    <p className="text-sm text-slate-200">{e.office || 'Sin Office detectado'}
+                      {e.copilot && <span className="ml-1.5 text-[10px] bg-purple-500/20 text-purple-300 font-semibold px-1.5 py-0.5 rounded-full">Copilot</span>}</p>
+                    <p className="text-xs">
+                      {e.license_ok === true && <span className="text-emerald-400">Licencia activa</span>}
+                      {e.license_ok === false && <span className="text-amber-400">Licencia sin activar</span>}
+                      {e.personal_license && <span className="text-amber-400">{e.license_ok !== null ? ' · ' : ''}también tiene una cuenta personal de Microsoft</span>}
+                      {e.last && <span className="text-slate-500">{e.license_ok !== null || e.personal_license ? ' · ' : ''}visto {new Date(e.last).toLocaleDateString('es-UY')}</span>}
+                    </p>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
 
         {data?.devices.map(d => (
           <section key={d.device} className="bg-[#1E293B] rounded-xl border border-white/5 p-5 space-y-5">
@@ -141,8 +171,8 @@ export function BrowsingReportPage({ token }: { token: string }) {
           </section>
         ))}
 
-        {data && !data.devices.length && !ruleRows.length && !error && (
-          <div className="bg-[#1E293B] rounded-xl border border-white/5 p-6 text-center text-sm text-slate-400">No hay filtros activos en este momento.</div>
+        {data && !data.devices.length && !ruleRows.length && !data.equipos?.length && !error && (
+          <div className="bg-[#1E293B] rounded-xl border border-white/5 p-6 text-center text-sm text-slate-400">Todavía no hay datos de tus equipos.</div>
         )}
 
         {data && data.devices.length > 0 && (
