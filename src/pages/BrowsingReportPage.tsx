@@ -67,11 +67,6 @@ function EquiposOffice({ equipos, licencias }: { equipos: Equipo[]; licencias: L
   const chip = (on: boolean) => `text-xs px-2.5 py-1 rounded-full border transition-colors ${on ? 'bg-[#06B6D4]/20 border-[#06B6D4]/60 text-white' : 'border-white/10 text-slate-300 hover:border-white/30'}`;
   return (
     <section className="bg-[#1E293B] rounded-xl border border-white/5 p-5 space-y-4">
-      <div className="flex flex-wrap items-baseline justify-between gap-2">
-        <h2 className="text-base font-semibold text-white">Equipos y Office</h2>
-        <span className="text-[11px] text-slate-500">{equipos.length} equipos</span>
-      </div>
-
       {licencias.length > 0 && (
         <div className="grid gap-2 sm:grid-cols-2">
           {licencias.map(l => {
@@ -109,41 +104,53 @@ function EquiposOffice({ equipos, licencias }: { equipos: Equipo[]; licencias: L
         <input value={q} onChange={e => setQ(e.target.value)} placeholder="Buscar equipo o usuario"
           className="ml-auto bg-[#0B192C] border border-white/10 rounded-lg px-2.5 py-1 text-xs text-slate-200 placeholder:text-slate-500 w-44" />
       </div>
-      {oldOffice > 0 && (
+      {(oldOffice > 0 || noLic > 0 || personal > 0) && (
         <p className="text-xs text-amber-400">
-          {oldOffice} {oldOffice === 1 ? 'equipo tiene' : 'equipos tienen'} una versión de Office que Microsoft ya no actualiza (2010 a 2019): conviene pasarlos a Microsoft 365 o a Office 2024.
-        </p>
-      )}
-      {(noLic > 0 || personal > 0) && (
-        <p className="text-xs text-amber-400">
-          {noLic > 0 && `${noLic} con la licencia sin activar`}{noLic > 0 && personal > 0 && ' · '}
-          {personal > 0 && `${personal} con una cuenta personal de Microsoft además de la de la empresa`}
+          {[
+            oldOffice > 0 && `${oldOffice} con un Office que Microsoft ya no actualiza (2010 a 2019): conviene pasarlos a Microsoft 365 o a Office 2024`,
+            noLic > 0 && `${noLic} con la licencia sin activar`,
+            personal > 0 && `${personal} con una cuenta personal de Microsoft además de la de la empresa`,
+          ].filter(Boolean).join(' · ')}
         </p>
       )}
 
-      <ul className="divide-y divide-white/5">
-        {shown.map(e => (
-          <li key={e.name} className="py-2.5 flex flex-wrap items-start gap-x-4 gap-y-1">
-            <div className="flex-1 min-w-[10rem]">
-              <p className="text-sm font-medium text-white font-mono">{e.name}</p>
-              <p className="text-xs text-slate-400">{e.user ? `Usuario: ${e.user}` : 'Sin usuario registrado'}</p>
-              {e.account && <p className="text-xs text-slate-400">Cuenta de Office: <span className="text-slate-300">{e.account}</span></p>}
-              {!!e.licenses?.length && <p className="text-[11px] text-[#06B6D4]">{e.licenses.join(' · ')}</p>}
-            </div>
-            <div className="min-w-[12rem] text-right">
-              <p className="text-sm text-slate-200">{e.office || 'Sin Office detectado'}
-                {e.copilot && <span className="ml-1.5 text-[10px] bg-purple-500/20 text-purple-300 font-semibold px-1.5 py-0.5 rounded-full">Copilot</span>}</p>
-              <p className="text-xs">
-                {e.license_ok === true && <span className="text-emerald-400">Licencia activa</span>}
-                {e.license_ok === false && <span className="text-amber-400">Licencia sin activar</span>}
-                {e.personal_license && <span className="text-amber-400">{e.license_ok !== null ? ' · ' : ''}también tiene una cuenta personal de Microsoft</span>}
-                {e.last && <span className="text-slate-500">{e.license_ok !== null || e.personal_license ? ' · ' : ''}visto {new Date(e.last).toLocaleDateString('es-UY')}</span>}
-              </p>
-            </div>
-          </li>
-        ))}
-        {!shown.length && <li className="py-3 text-sm text-slate-400">Ningún equipo con ese filtro.</li>}
-      </ul>
+      {/* Tabla en pantalla ancha; en el celular cada equipo queda como una ficha apilada */}
+      <table className="w-full text-sm">
+        <thead className="hidden md:table-header-group">
+          <tr className="text-left text-[11px] uppercase tracking-wide text-slate-500 border-b border-white/5">
+            <th className="py-2 pr-4 font-semibold">Equipo</th>
+            <th className="py-2 pr-4 font-semibold">Usuario</th>
+            <th className="py-2 pr-4 font-semibold">Office</th>
+            <th className="py-2 pr-4 font-semibold">Licencia y cuenta</th>
+            <th className="py-2 font-semibold">Estado</th>
+          </tr>
+        </thead>
+        <tbody className="divide-y divide-white/5">
+          {shown.map(e => (
+            <tr key={e.name} className="block md:table-row py-2.5 md:py-0 align-top">
+              <td className="block md:table-cell md:py-2.5 md:pr-4 font-mono font-medium text-white">{e.name}</td>
+              <td className="block md:table-cell md:py-2.5 md:pr-4 text-xs md:text-sm text-slate-300">
+                {e.user ?? <span className="text-slate-500">sin usuario</span>}
+              </td>
+              <td className="block md:table-cell md:py-2.5 md:pr-4 text-slate-200">
+                {e.office || <span className="text-slate-500">Sin Office</span>}
+                {e.copilot && <span className="ml-1.5 text-[10px] bg-purple-500/20 text-purple-300 font-semibold px-1.5 py-0.5 rounded-full">Copilot</span>}
+              </td>
+              <td className="block md:table-cell md:py-2.5 md:pr-4 min-w-0">
+                {!!e.licenses?.length && <p className="text-xs text-[#06B6D4]">{e.licenses.join(' · ')}</p>}
+                {e.account && <p className="text-xs text-slate-400 break-all">{e.account}</p>}
+              </td>
+              <td className="block md:table-cell md:py-2.5 text-xs whitespace-nowrap">
+                {e.license_ok === true && <span className="text-emerald-400">Activa</span>}
+                {e.license_ok === false && <span className="text-amber-400">Sin activar</span>}
+                {e.personal_license && <span className="text-amber-400">{e.license_ok !== null ? ' · ' : ''}+ cuenta personal</span>}
+                {e.last && <span className="block text-slate-500">visto {new Date(e.last).toLocaleDateString('es-UY')}</span>}
+              </td>
+            </tr>
+          ))}
+          {!shown.length && <tr className="block md:table-row"><td colSpan={5} className="block md:table-cell py-3 text-sm text-slate-400">Ningún equipo con ese filtro.</td></tr>}
+        </tbody>
+      </table>
     </section>
   );
 }
@@ -170,6 +177,22 @@ export function BrowsingReportPage({ token }: { token: string }) {
   const sortedDevices = [...(data?.devices ?? [])].sort((a, b) =>
     b.blocked.reduce((n, x) => n + x.week, 0) - a.blocked.reduce((n, x) => n + x.week, 0) || a.name.localeCompare(b.name));
 
+  // Dos pestañas: "Navegación" (filtros del router, primero) y "Equipos y licencias" (Office). Si solo hay una
+  // de las dos cosas, se muestra directo sin pestañas. #equipos en el enlace abre la segunda.
+  const [tab, setTab] = useState<'navegacion' | 'equipos'>(() =>
+    typeof window !== 'undefined' && window.location.hash === '#equipos' ? 'equipos' : 'navegacion');
+  const pickTab = (k: 'navegacion' | 'equipos') => {
+    setTab(k);
+    try { history.replaceState(null, '', k === 'equipos' ? '#equipos' : location.pathname + location.search); } catch { /* sin historial */ }
+  };
+  const hasNav = sortedDevices.length > 0;
+  const hasEquipos = !!data?.equipos?.length;
+  const showNav = hasNav && (tab === 'navegacion' || !hasEquipos);
+  const showEquipos = hasEquipos && (tab === 'equipos' || !hasNav);
+  const navCount = sortedDevices.length;
+  const weekBlocks = sortedDevices.reduce((n, d) => n + d.blocked.reduce((m, x) => m + x.week, 0), 0);
+  const officeAlerts = (data?.equipos ?? []).filter(e => e.license_ok === false || e.personal_license || OUT_OF_SUPPORT.has(officeKind(e))).length;
+
   return (
     <div className="min-h-screen bg-[#0B192C] text-slate-200">
       <div className="max-w-6xl mx-auto px-4 py-8 space-y-6">
@@ -192,9 +215,31 @@ export function BrowsingReportPage({ token }: { token: string }) {
         )}
         {!data && !error && <div className="flex justify-center py-16"><div className="animate-spin rounded-full h-10 w-10 border-b-2 border-[#06B6D4]" /></div>}
 
-        {/* Izquierda: los equipos con filtros (el más vigilado primero); derecha: todos los equipos y su Office */}
+        {data && (hasNav || hasEquipos) && (
+          <>
+            {/* Resumen corto arriba de todo */}
+            <div className="flex flex-wrap gap-x-6 gap-y-1 text-sm text-slate-400">
+              {hasEquipos && <span><span className="text-white font-semibold tabular-nums">{data.equipos!.length}</span> equipos</span>}
+              {hasNav && <span><span className="text-white font-semibold tabular-nums">{navCount}</span> con filtro de navegación</span>}
+              {hasNav && <span><span className="text-white font-semibold tabular-nums">{fmt(weekBlocks)}</span> intentos bloqueados en 7 días</span>}
+              {officeAlerts > 0 && <span className="text-amber-400"><span className="font-semibold tabular-nums">{officeAlerts}</span> {officeAlerts === 1 ? 'equipo a revisar' : 'equipos a revisar'} en Office</span>}
+            </div>
+
+            {hasNav && hasEquipos && (
+              <div role="tablist" className="flex gap-1 border-b border-white/10">
+                {([['navegacion', 'Navegación'], ['equipos', 'Equipos y licencias']] as const).map(([k, label]) => (
+                  <button key={k} role="tab" aria-selected={tab === k} onClick={() => pickTab(k)}
+                    className={`px-4 py-2 text-sm -mb-px border-b-2 transition-colors ${tab === k ? 'border-[#06B6D4] text-white font-medium' : 'border-transparent text-slate-400 hover:text-slate-200'}`}>
+                    {label}
+                  </button>
+                ))}
+              </div>
+            )}
+          </>
+        )}
+
+        {showNav && (
         <div className="grid gap-6 lg:grid-cols-2 items-start">
-          <div className="space-y-6 min-w-0">
           {sortedDevices.map(d => (
             <section key={d.device} className="bg-[#1E293B] rounded-xl border border-white/5 p-5 space-y-5">
               <div className="flex flex-wrap items-baseline justify-between gap-2">
@@ -219,7 +264,7 @@ export function BrowsingReportPage({ token }: { token: string }) {
                             </p>
                           </div>
                           <div className="flex items-center gap-3">
-                            <span className="text-xs text-slate-400 tabular-nums w-24 text-right">{veces(a.week)} en 7 días</span>
+                            <span className="text-xs text-slate-400 tabular-nums w-28 text-right whitespace-nowrap">{veces(a.week)} en 7 días</span>
                             <Bars days={a.days} tone="block" />
                           </div>
                         </li>
@@ -240,7 +285,7 @@ export function BrowsingReportPage({ token }: { token: string }) {
                           <p className="text-xs text-slate-400">{span(a)}</p>
                         </div>
                         <div className="flex items-center gap-3">
-                          <span className="text-xs text-slate-400 tabular-nums w-24 text-right">{a.active_days ?? 0} de 7 días</span>
+                          <span className="text-xs text-slate-400 tabular-nums w-28 text-right whitespace-nowrap">{a.active_days ?? 0} de 7 días</span>
                           <Bars days={a.days} tone="ok" />
                         </div>
                       </li>
@@ -250,11 +295,10 @@ export function BrowsingReportPage({ token }: { token: string }) {
               )}
             </section>
           ))}
-          </div>
-          <div className="space-y-6 min-w-0">
-          {!!data?.equipos?.length && <EquiposOffice equipos={data.equipos} licencias={data.licencias ?? []} />}
-          </div>
         </div>
+        )}
+
+        {showEquipos && <EquiposOffice equipos={data!.equipos!} licencias={data!.licencias ?? []} />}
 
         {ruleRows.map(r => (
           <section key={r.device} className="bg-[#1E293B] rounded-xl border border-white/5 p-5">
@@ -268,7 +312,7 @@ export function BrowsingReportPage({ token }: { token: string }) {
           <div className="bg-[#1E293B] rounded-xl border border-white/5 p-6 text-center text-sm text-slate-400">Todavía no hay datos de tus equipos.</div>
         )}
 
-        {data && data.devices.length > 0 && (
+        {showNav && (
           <p className="text-xs text-slate-500 leading-relaxed">
             Cada intento cuenta una vez por minuto, aunque la app reintente varias veces en ese minuto. Para las apps en
             uso se muestra el horario en que hubo actividad, no el tiempo exacto de uso. Solo se registran las apps de
