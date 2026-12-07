@@ -39,6 +39,16 @@ Prioridad: 5, 7 y 2 (bajo costo, evitan los problemas más caros).
 - [ ] 11. Por cliente: licencias pagadas vs usadas, y horas de tickets automáticos por servicio.
 - [ ] 12. Escritorio Remoto (Regional, 17 licencias): que el script de los servidores informe los usuarios que se conectan, para contarlas.
 
+### Tarea global: pasar las PCs a Windows 11
+Windows 10 dejó de recibir actualizaciones de seguridad en octubre de 2025.
+- [ ] `device-report`: informar si la PC puede pasar a Windows 11 (TPM 2.0, Secure Boot, procesador de la lista de
+      Microsoft: Intel 8ª gen / Ryzen 2000 en adelante, RAM ≥ 8 GB, disco ≥ 64 GB) y el motivo si no puede.
+- [ ] Vista por cliente en Red → Equipos / inventario: ya en Windows 11 · lista para actualizar · necesita algo
+      (activar TPM/Secure Boot en el BIOS, más RAM) · no compatible (cambiar el equipo).
+- [ ] Actualizar con Endpoint Central (Feature Update de Windows 11) por grupos: piloto de 1–2 PCs, después el resto,
+      fuera de horario. Antes: respaldo del perfil y chequear programas viejos (ej. Office 2010).
+- [ ] Para el cliente: en "Tus equipos", cuántos están en Windows 11 y cuántos falta pasar (y cuáles hay que cambiar).
+
 ### Semana 3–4: nomenclatura
 - [ ] Acordar el criterio (borrador):
   - Código de cliente de 3 letras (CRZ, REG, RMI, CAR, ECH, PGG, GIS, AVZ…); nombres de Windows de 15 caracteres como máximo (NetBIOS); sin nombres de personas; mayúsculas, guiones, sin tildes.

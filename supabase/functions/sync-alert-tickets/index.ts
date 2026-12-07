@@ -209,11 +209,54 @@ async function backupJobAlerts(active: any[], serviceHasAlert: Set<string>): Pro
     }
     const cadence = Number(r.expected_h) || (r.run_days >= 3 ? Number(r.median_gap_h) : 0);
     if (!cadence) continue;   // trabajo nuevo o manual: todavía no se sabe cada cuánto corre
-    if (age <= Math.max(cadence * 1.5, cadence + 12)) continue;
+    let late = age;
+    let limit = Math.max(cadence * 1.5, cadence + 12);
+    // Trabajo diario que no corre algunos días (ej. "Respaldo memory 11am", de lunes a sábado): esos días
+    // no cuentan como atraso, y se da un día de margen porque el informe de Veeam llega recién a la mañana
+    // siguiente (la corrida del lunes 11:00 se informa el martes 07:00)
+    if (cadence <= 30 && age > limit) {
+      const off = await offDays(r.service_id, r.job_name);
+      if (off.size) {
+        late = age - offHoursSince(r.last_at, off);
+        limit = Math.max(cadence * 2, cadence + 24);
+      }
+    }
+    // Retraso del informe: Veeam manda una vez por día (07:00) las corridas del día anterior; una corrida de
+    // las 11:00 llega ~20 h después. Se suma al margen el retraso que tuvo el último informe de este trabajo.
+    if (late > limit) late -= await reportLagHours(r.service_id, r.job_name, r.last_at);
+    if (late <= limit) continue;
     out.push({ ...base, priority: age > cadence * 3 ? "high" : "medium", title: `Backup atrasado — ${label}`,
-      detail: `El trabajo "${r.job_name}" corre ${cadence >= 23 && cadence <= 25 ? "una vez por día" : `cada ${Math.round(cadence)} h`} y no reporta desde el ${fmtUY(r.last_at)} (${Math.round(age)} h).` });
+      detail: `El trabajo "${r.job_name}" corre ${cadence >= 23 && cadence <= 25 ? "una vez por día" : `cada ${Math.round(cadence)} h`}${late !== age ? " (sin contar los días que no corre)" : ""} y no reporta desde el ${fmtUY(r.last_at)} (${Math.round(age)} h).` });
   }
   return out;
+}
+
+// Días de la semana en Uruguay: 0 = domingo, 6 = sábado
+const dowUY = (t: number) => new Date(new Date(t).toLocaleString("en-US", { timeZone: "America/Montevideo" })).getDay();
+// Horas entre la corrida y su llegada al portal (último informe del trabajo; como mucho 24 h)
+async function reportLagHours(serviceId: string, jobName: string, lastAt: string): Promise<number> {
+  const { data } = await supabase.from("service_backups").select("created_at")
+    .eq("service_id", serviceId).eq("job_name", jobName).eq("backed_up_at", lastAt).limit(1).maybeSingle();
+  if (!data?.created_at) return 0;
+  return Math.min(24, Math.max(0, (Date.parse(data.created_at) - Date.parse(lastAt)) / 3_600_000));
+}
+// Horas de los días "off" (hora de Uruguay) desde "iso" hasta ahora
+function offHoursSince(iso: string, off: Set<number>): number {
+  let h = 0;
+  for (let t = Date.parse(iso); t < Date.now(); t += 3_600_000) if (off.has(dowUY(t))) h++;
+  return h;
+}
+// Días de la semana en que el trabajo no corrió ninguna vez en las últimas 5 semanas (con al menos 8 corridas;
+// como mucho 3 días, si no es un trabajo semanal o irregular y se usa la regla normal)
+async function offDays(serviceId: string, jobName: string): Promise<Set<number>> {
+  const { data } = await supabase.from("service_backups").select("backed_up_at")
+    .eq("service_id", serviceId).eq("job_name", jobName)
+    .gte("backed_up_at", new Date(Date.now() - 35 * 86_400_000).toISOString()).limit(300);
+  const runs = (data ?? []).map((x: any) => Date.parse(x.backed_up_at));
+  if (runs.length < 8) return new Set();
+  const seen = new Set(runs.map(dowUY));
+  const off = new Set([0, 1, 2, 3, 4, 5, 6].filter(d => !seen.has(d)));
+  return off.size <= 3 ? off : new Set();
 }
 
 // Tailscale: el system-health manda el estado (backend) y kopia-report el ping al repositorio.

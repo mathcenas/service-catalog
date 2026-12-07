@@ -26,7 +26,7 @@ export function LicenseManager({ clients, services }: Props) {
   const { user } = useAuth();
   const [licenses, setLicenses] = useState<ClientLicense[]>([]);
   const [loading, setLoading] = useState(true);
-  const [usage, setUsage] = useState<Map<string, { in_use: number; used_by: string[] }>>(new Map());
+  const [usage, setUsage] = useState<Map<string, { in_use: number; used_by: string[]; devices?: number; hosts?: string[] }>>(new Map());
   const [showForm, setShowForm] = useState(false);
   const [editing, setEditing] = useState<ClientLicense | null>(null);
   const [filterClient, setFilterClient] = useState<string>('all');
@@ -456,7 +456,8 @@ export function LicenseManager({ clients, services }: Props) {
                         const cls = n > lic.quantity ? 'text-red-600' : n < lic.quantity ? 'text-amber-600' : 'text-emerald-600';
                         return (
                           <div className={`text-xs mt-0.5 ${cls}`} title={u?.used_by?.join('\n') || 'Sin equipos reportando todavía'}>
-                            {n} en uso{n > lic.quantity ? ` · faltan ${n - lic.quantity}` : n < lic.quantity ? ` · ${lic.quantity - n} sin usar` : ''}
+                            {n} {lic.usage_kind === 'm365' ? 'usuarios' : 'en uso'}{n > lic.quantity ? ` · faltan ${n - lic.quantity}` : n < lic.quantity ? ` · ${lic.quantity - n} sin usar` : ''}
+                            {lic.usage_kind === 'm365' && <span className="text-gray-500"> · {u?.devices ?? 0} de {lic.quantity * 5} equipos</span>}
                             {!!u?.used_by?.length && <div className="text-[11px] text-gray-400 truncate max-w-[220px]">{u.used_by.join(', ')}</div>}
                           </div>
                         );

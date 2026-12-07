@@ -31,7 +31,8 @@ AS $$
           AND (coalesce(l.usage_match, '') = ''
                OR dr.ol->>'tenant_id' = l.usage_match
                OR lower(coalesce(dr.ol->>'account', dr.m365_user, '')) LIKE '%@' || lower(l.usage_match))
-        WHEN 'm365_personal' THEN dr.ol->>'kind' = 'personal' OR coalesce(dr.ol->>'others', '') ILIKE '%personal%'
+        WHEN 'm365_personal' THEN dr.ol->>'kind' = 'personal' OR coalesce(dr.ol->>'product_id', '') ILIKE 'o365homeprem%'
+          OR coalesce(dr.ol->>'others', '') ~* '(familia|personal)'
         WHEN 'antivirus' THEN coalesce(dr.hw->>'antivirus', '') <> ''
           AND (coalesce(l.usage_match, '') = '' OR dr.hw->>'antivirus' ILIKE '%' || l.usage_match || '%')
         ELSE false END
@@ -63,3 +64,6 @@ GRANT EXECUTE ON FUNCTION public.license_usage(uuid) TO authenticated, service_r
 
 -- /filtros/<token>: equipos que no se muestran (servidores, equipos de prueba)
 ALTER TABLE browsing_report_tokens ADD COLUMN IF NOT EXISTS hidden_devices text[] NOT NULL DEFAULT '{}';
+
+-- license_usage devuelve también los equipos (M365 de empresa: por usuario, hasta 5 equipos cada uno).
+-- Ver la versión aplicada en la migración license_usage_devices (DROP + CREATE con devices y hosts).
