@@ -9,8 +9,8 @@ import { summarizeBlocks, type Beat } from '../components/share/BrowsingBlocks';
 
 type AppStat = { app: string; today: number; week: number; last: string | null; days: { day: string; n: number }[]; first_today?: string | null; last_today?: string | null; active_days?: number };
 type Device = { device: string; name: string; last_report: string; blocked: AppStat[]; allowed: AppStat[] };
-type Equipo = { name: string; user: string | null; office: string | null; license_ok: boolean | null; personal_license: boolean; copilot: boolean; last: string | null; source: 'agente' | 'inventario' };
-type Licencia = { name: string; quantity: number; unit: string; kind: string; in_use: number };
+type Equipo = { name: string; user: string | null; office: string | null; license_ok: boolean | null; personal_license: boolean; copilot: boolean; last: string | null; source: 'agente' | 'inventario'; account?: string | null; licenses?: string[] };
+type Licencia = { name: string; quantity: number; unit: string; kind: string; in_use: number; devices?: number; max_devices?: number | null };
 type Data = { client: string | null; label: string | null; share_path?: string | null; days: string[]; devices: Device[]; beats: Beat[]; equipos?: Equipo[]; licencias?: Licencia[] };
 
 const SUPABASE_URL = import.meta.env.VITE_SUPABASE_URL as string;
@@ -54,6 +54,7 @@ const OUT_OF_SUPPORT = new Set(['Office 2010', 'Office 2013', 'Office 2016', 'Of
 
 function EquiposOffice({ equipos, licencias }: { equipos: Equipo[]; licencias: Licencia[] }) {
   const [kind, setKind] = useState<string | null>(null);
+  const [lic, setLic] = useState<string | null>(null);   // filtro por licencia (tocar la tarjeta)
   const [q, setQ] = useState('');
   const counts = new Map<string, number>();
   for (const e of equipos) counts.set(officeKind(e), (counts.get(officeKind(e)) ?? 0) + 1);
@@ -61,7 +62,7 @@ function EquiposOffice({ equipos, licencias }: { equipos: Equipo[]; licencias: L
   const noLic = equipos.filter(e => e.license_ok === false).length;
   const oldOffice = equipos.filter(e => OUT_OF_SUPPORT.has(officeKind(e))).length;
   const personal = equipos.filter(e => e.personal_license).length;
-  const shown = equipos.filter(e => (!kind || officeKind(e) === kind)
+  const shown = equipos.filter(e => (!kind || officeKind(e) === kind) && (!lic || (e.licenses ?? []).includes(lic))
     && (!q || `${e.name} ${e.user ?? ''} ${e.office ?? ''}`.toLowerCase().includes(q.toLowerCase())));
   const chip = (on: boolean) => `text-xs px-2.5 py-1 rounded-full border transition-colors ${on ? 'bg-[#06B6D4]/20 border-[#06B6D4]/60 text-white' : 'border-white/10 text-slate-300 hover:border-white/30'}`;
   return (
@@ -75,24 +76,31 @@ function EquiposOffice({ equipos, licencias }: { equipos: Equipo[]; licencias: L
         <div className="grid gap-2 sm:grid-cols-2">
           {licencias.map(l => {
             const over = l.in_use > l.quantity, free = l.quantity - l.in_use;
+            const m365 = l.kind === 'm365';
+            const on = lic === l.name;
             return (
-              <div key={l.name} className="rounded-lg bg-[#0B192C] border border-white/5 px-3 py-2">
+              <button key={l.name} onClick={() => setLic(on ? null : l.name)} aria-pressed={on}
+                className={`text-left rounded-lg bg-[#0B192C] border px-3 py-2 transition-colors ${on ? 'border-[#06B6D4]/70' : 'border-white/5 hover:border-white/20'}`}>
                 <p className="text-xs text-slate-400 truncate" title={l.name}>{l.name}</p>
                 <p className="text-sm text-white tabular-nums">
                   <span className={over ? 'text-amber-400 font-semibold' : 'font-semibold'}>{l.in_use}</span>
-                  <span className="text-slate-400"> en uso de {l.quantity}</span>
+                  <span className="text-slate-400"> {m365 ? (l.in_use === 1 ? 'usuario' : 'usuarios') : 'en uso'} de {l.quantity}</span>
                 </p>
                 <p className={`text-[11px] ${over ? 'text-amber-400' : 'text-slate-500'}`}>
-                  {over ? `${l.in_use - l.quantity} más de las contratadas` : free > 0 ? `${free} disponibles` : 'todas en uso'}
+                  {m365 && l.max_devices
+                    ? `en ${l.devices ?? 0} ${l.devices === 1 ? 'equipo' : 'equipos'} · hasta ${l.max_devices} (5 por usuario)`
+                    : over ? `${l.in_use - l.quantity} más de las contratadas` : free > 0 ? `${free} disponibles` : 'todas en uso'}
                 </p>
-              </div>
+                {m365 && over && <p className="text-[11px] text-amber-400">{l.in_use - l.quantity} usuario(s) más de los contratados</p>}
+              </button>
             );
           })}
         </div>
       )}
 
       <div className="flex flex-wrap items-center gap-2">
-        <button className={chip(!kind)} onClick={() => setKind(null)}>Todos ({equipos.length})</button>
+        <button className={chip(!kind && !lic)} onClick={() => { setKind(null); setLic(null); }}>Todos ({equipos.length})</button>
+        {lic && <span className="text-xs text-[#06B6D4]">Licencia: {lic}</span>}
         {chips.map(([k, n]) => (
           <button key={k} className={chip(kind === k)} onClick={() => setKind(kind === k ? null : k)}>
             {k} ({n}){OUT_OF_SUPPORT.has(k) && <span className="text-amber-400"> ·  sin soporte</span>}
@@ -119,6 +127,8 @@ function EquiposOffice({ equipos, licencias }: { equipos: Equipo[]; licencias: L
             <div className="flex-1 min-w-[10rem]">
               <p className="text-sm font-medium text-white font-mono">{e.name}</p>
               <p className="text-xs text-slate-400">{e.user ? `Usuario: ${e.user}` : 'Sin usuario registrado'}</p>
+              {e.account && <p className="text-xs text-slate-400">Cuenta de Office: <span className="text-slate-300">{e.account}</span></p>}
+              {!!e.licenses?.length && <p className="text-[11px] text-[#06B6D4]">{e.licenses.join(' · ')}</p>}
             </div>
             <div className="min-w-[12rem] text-right">
               <p className="text-sm text-slate-200">{e.office || 'Sin Office detectado'}

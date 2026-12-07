@@ -119,7 +119,7 @@ Deno.serve(async (req: Request) => {
   // Equipos del cliente: reporte del agente (device_reports) y, para los que no reportan, el último CSV de
   // ManageEngine importado en el inventario. Solo nombre, usuario de Windows, Office/licencia y última vez visto.
   const { data: dr } = await supabase.from("device_reports")
-    .select("hostname, local_user, office, office_license, has_copilot, reported_at")
+    .select("hostname, local_user, m365_user, office, office_license, has_copilot, reported_at")
     .eq("client_id", tk.client_id).order("hostname");
   const { data: me } = await supabase.from("inventory_imports")
     .select("data").eq("client_id", tk.client_id).eq("type", "managengine").order("imported_at", { ascending: false }).limit(1);
@@ -131,26 +131,33 @@ Deno.serve(async (req: Request) => {
     pcs.set(key(r.hostname), {
       name: key(r.hostname), user: r.local_user ?? null, office: lic.product || r.office || null,
       license_ok: lic.state ? /licensed|activad/i.test(String(lic.state)) : null,
-      personal_license: /personal/i.test(String(lic.others ?? "")), copilot: !!r.has_copilot,
-      last: r.reported_at, source: "agente",
+      personal_license: /personal|familia/i.test(String(lic.others ?? "")), copilot: !!r.has_copilot,
+      last: r.reported_at, source: "agente", account: lic.account || r.m365_user || null, licenses: [] as string[],
     });
   }
   for (const r of ((me?.[0] as any)?.data?.rows ?? []) as any[]) {
     const k = key(String(r.computer ?? ""));
     if (!k || pcs.has(k) || isHidden(k)) continue;
     pcs.set(k, { name: k, user: r.loggedOnUser ?? null, office: (r.suites ?? []).join(", ") || null, license_ok: null,
-      personal_license: false, copilot: !!r.hasCopilot, last: null, source: "inventario" });
+      personal_license: false, copilot: !!r.hasCopilot, last: null, source: "inventario", account: null, licenses: [] as string[] });
   }
-  const equipos = [...pcs.values()].sort((a, b) => String(a.name).localeCompare(String(b.name)));
-
   // Licencias vinculadas al inventario: contratadas y en uso (sin nombres)
   const { data: lics } = await supabase.from("client_licenses")
     .select("id, software_name, quantity, quantity_label, usage_kind").eq("client_id", tk.client_id).not("usage_kind", "is", null);
   const { data: usage } = await supabase.rpc("license_usage", { p_client: tk.client_id });
-  const inUse = new Map(((usage ?? []) as { license_id: string; in_use: number }[]).map(u => [u.license_id, u.in_use]));
-  const licencias = ((lics ?? []) as any[]).map(l => ({
-    name: l.software_name, quantity: l.quantity, unit: l.quantity_label, kind: l.usage_kind, in_use: inUse.get(l.id) ?? 0,
-  }));
+  const use = new Map(((usage ?? []) as { license_id: string; in_use: number; devices: number; hosts: string[] }[]).map(u => [u.license_id, u]));
+  // M365 de empresa: cada usuario puede usarla en hasta 5 equipos
+  const licencias = ((lics ?? []) as any[]).map(l => {
+    const u = use.get(l.id);
+    const hosts = (u?.hosts ?? []).map(key).filter(h => !isHidden(h));
+    for (const h of hosts) (pcs.get(h)?.licenses as string[] | undefined)?.push(l.software_name);
+    return {
+      name: l.software_name, quantity: l.quantity, unit: l.quantity_label, kind: l.usage_kind,
+      in_use: l.usage_kind === "m365" ? (u?.in_use ?? 0) : hosts.length, devices: hosts.length,
+      max_devices: l.usage_kind === "m365" ? l.quantity * 5 : null,
+    };
+  });
 
+  const equipos = [...pcs.values()].sort((a, b) => String(a.name).localeCompare(String(b.name)));
   return json({ client, label: tk.label, share_path, days, devices, beats, equipos, licencias });
 });
