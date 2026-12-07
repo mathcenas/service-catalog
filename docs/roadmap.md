@@ -14,6 +14,41 @@ Cambios que están en `claude/security-rls-review-4ptzlh` y necesitan merge a `m
 
 ---
 
+## 📅 Enero 2027
+
+### Semana 1–2: datos que todavía no cruzamos
+Prioridad: 5, 7 y 2 (bajo costo, evitan los problemas más caros).
+
+**Seguridad y riesgo**
+- [ ] 1. Parches pendientes (Endpoint Central) y reinicio pendiente (`system-health`) por equipo en Red → Equipos.
+- [ ] 2. Cuentas del NAS (reporte de usuarios del OMV) × cuentas de M365 con licencia: gente que se fue y sigue con acceso al NAS.
+- [ ] 3. Antivirus del agente × licencia de antivirus × ManageEngine: PCs sin antivirus, con otro distinto al contratado o con Defender apagado.
+- [ ] 4. Equipo nuevo en la red (MAC que el router ve por primera vez y no es de nadie conocido): aviso en el resumen diario.
+
+**Respaldos**
+- [ ] 5. Carpetas compartidas del OMV × respaldos: qué carpeta no entra en ningún respaldo (ej. `envio_correo`, `home_usuarios`).
+- [ ] 6. Disco con errores × qué vive en él (VMs, réplicas, carpetas): la alerta dice qué está en riesgo (ej. disco D de Regional → réplica de KORE y de SQL).
+- [ ] 7. Espacio de los destinos de respaldo × crecimiento: aviso de "se llena en N semanas" (Respaldo-C se llenó sin aviso el 06/12/2026).
+
+**Red**
+- [ ] 8. Clientes de Wi-Fi × usuario de la PC × horario: equipos personales o conectados fuera de hora.
+- [ ] 9. VPN × uso real: peers de WireGuard que nunca conectan y usuarios PPTP/L2TP sin sesiones en 90 días (bajas).
+- [ ] 10. Equipos importantes (servidores, NVR, impresoras) sin reserva en el DHCP.
+
+**Costos y licencias**
+- [ ] 11. Por cliente: licencias pagadas vs usadas, y horas de tickets automáticos por servicio.
+- [ ] 12. Escritorio Remoto (Regional, 17 licencias): que el script de los servidores informe los usuarios que se conectan, para contarlas.
+
+### Semana 3–4: nomenclatura
+- [ ] Acordar el criterio (borrador):
+  - Código de cliente de 3 letras (CRZ, REG, RMI, CAR, ECH, PGG, GIS, AVZ…); nombres de Windows de 15 caracteres como máximo (NetBIOS); sin nombres de personas; mayúsculas, guiones, sin tildes.
+  - PC/notebook `CLI-PC-AREANN` / `CLI-NB-AREANN` · host físico `CLI-HVNN` · VM/servidor `CLI-SRV-ROL` · VPS `CLI-VPS-ROL` · router/AP/switch `CLI-RTR-SITIO`, `CLI-AP-LUGAR`, `CLI-SW-LUGAR` · impresora/NVR `CLI-IMP-LUGAR`, `CLI-NVR`.
+  - Portal: nombre del servicio = hostname; `business_name` = nombre amigable para el cliente. Respaldos: `Frecuencia · Origen → Destino`. Comentario del lease del DHCP = hostname.
+  - VPS: `/opt/<cliente>/<app>/` con `docker-compose.yml`, `.env` y `data/`.
+- [ ] Marcar en Red → Equipos los nombres fuera de criterio, con el nombre sugerido (renombrar de a poco; el historial sigue por la MAC).
+
+---
+
 ## 🌐 Topología de red
 
 - [ ] Activar SNMP en los 5 switches Omada de RBUY y sumarlos al mapa
