@@ -1,7 +1,7 @@
 ﻿param([switch]$Console, [switch]$Apps)
 # =============================================================
 # device-report.ps1 — Inventario de equipo para Service Catalog
-# v2.1.4
+# v2.1.5
 #
 # ── Qué hace ─────────────────────────────────────────────────
 # Junta los datos del equipo y del usuario logueado y los manda
@@ -37,7 +37,7 @@
 #   $NAS_HOSTNAME, $OFFICE_TRUSTED_PATHS, $CSV_DESTINO (opcional)
 # =============================================================
 
-$SCRIPT_VERSION = "2.1.4"
+$SCRIPT_VERSION = "2.1.5"
 
 # ╔══════════════════════════════════════════════════════════════╗
 # ║               CONFIGURAR POR CLIENTE                        ║
@@ -272,6 +272,15 @@ if ($licIds.Count -gt 0) {
         }
     }
     $mine = $vlic[$id.ToLower()]
+    # Si la elegida es personal (Familia) y en el perfil hay una de empresa activa, manda la de empresa:
+    # la personal queda en "otras" (LAPTOP-BELEN, 12/2026: Office corre con la de la empresa)
+    if (-not ($mine -and $mine.TenantId)) {
+        foreach ($k in @($licIds)) {
+            $o = $vlic[$k.ToLower()]
+            if ($o -and $o.TenantId -and "$($o.LicenseState)" -match 'Licensed') { $id = $k; $mine = $o; break }
+        }
+        $others = @($licIds | Where-Object { $_ -ne $id })
+    }
     if ($mine) {
         $state = (@($mine.LicenseState, $mine.EntitlementStatus) | Where-Object { $_ }) -join ' / '
         $kind = if ($mine.TenantId) { "empresa" } else { "personal" }

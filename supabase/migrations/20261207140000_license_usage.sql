@@ -31,7 +31,8 @@ AS $$
           AND (coalesce(l.usage_match, '') = ''
                OR dr.ol->>'tenant_id' = l.usage_match
                OR lower(coalesce(dr.ol->>'account', dr.m365_user, '')) LIKE '%@' || lower(l.usage_match))
-        WHEN 'm365_personal' THEN dr.ol->>'kind' = 'personal' OR coalesce(dr.ol->>'others', '') ILIKE '%personal%'
+        WHEN 'm365_personal' THEN dr.ol->>'kind' = 'personal' OR coalesce(dr.ol->>'product_id', '') ILIKE 'o365homeprem%'
+          OR coalesce(dr.ol->>'others', '') ~* '(familia|personal)'
         WHEN 'antivirus' THEN coalesce(dr.hw->>'antivirus', '') <> ''
           AND (coalesce(l.usage_match, '') = '' OR dr.hw->>'antivirus' ILIKE '%' || l.usage_match || '%')
         ELSE false END
