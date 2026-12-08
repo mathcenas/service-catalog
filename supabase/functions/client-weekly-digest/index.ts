@@ -4,6 +4,7 @@ import { B, EMAIL_FONT, emailHeader, emailPortalPanel, emailMeta } from "../_sha
 import { clientShareUrl } from "../_shared/shareLink.ts";
 import { REPLY_TO } from "../_shared/replyTo.ts";
 import { fetchHealth, fmtDay } from "../_shared/hardwareWeek.ts";
+import { callerAuth } from "../_shared/callerAuth.ts";
 
 // POST body options:
 //   { preview: true, client_id: "uuid", frequency?: "daily"|"weekly"|"monthly" }
@@ -43,13 +44,10 @@ Deno.serve(async (req: Request) => {
     return new Response(JSON.stringify({ error: "RESEND_API_KEY not configured" }), { status: 500, headers: cors });
   }
 
-  // Determine user from auth header (for preview) or service role (pg_cron)
-  let userId: string | null = null;
-  const authHeader = req.headers.get("Authorization");
-  if (authHeader?.startsWith("Bearer ")) {
-    const { data: { user } } = await supabase.auth.getUser(authHeader.replace("Bearer ", ""));
-    if (user) userId = user.id;
-  }
+  // Solo el cron (X-Cron-Secret) o una sesión del portal; con sesión, solo los clientes de ese usuario
+  const caller = await callerAuth(supabase, req);
+  if (!caller.ok) return new Response(JSON.stringify({ error: "No autorizado" }), { status: 401, headers: cors });
+  const userId: string | null = caller.userId;
 
   const now = new Date();
   const isMonday      = now.getUTCDay() === 1;
