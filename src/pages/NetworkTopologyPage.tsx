@@ -434,6 +434,38 @@ export default function NetworkTopologyPage() {
         nets: [...(r.lans ?? []).map(l => l.network ?? ''), ...(sp.lan_networks ?? [])].filter(Boolean),
       };
     });
+    // Access points en modo router (NAT): arman su propia red y el MikroTik no ve lo que hay detrás (Google Wifi
+    // reparte 192.168.86.x). Las PCs con agente que informan una IP privada fuera de las redes del router quedan
+    // "detrás" de ese AP: se anotan en su nodo, para que el mapa muestre que ahí hay una red aparte.
+    const lanNets = routerInfo.flatMap(r => r.nets);
+    const natAps = discoveredNodes.filter(n => discovered.find(d => d.id === n.id)?.device_type === 'google_wifi'
+      || (n.data as DeviceNodeData).kind === 'ap');
+    if (natAps.length) {
+      const { data: reps } = await supabase.from('device_reports').select('hostname, ip, hardware').eq('client_id', clientId)
+        .gte('reported_at', new Date(Date.now() - 30 * 86_400_000).toISOString());
+      const isPrivate = (ip: string) => /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(ip);
+      const behind = new Map<string, { net: string; pcs: string[] }>();
+      for (const r of (reps ?? []) as { hostname: string; ip: string | null; hardware: { nics?: { ip?: string }[] } | null }[]) {
+        const ips = [r.ip, ...(r.hardware?.nics ?? []).map(n => n.ip)].filter((x): x is string => !!x && isPrivate(x));
+        if (!ips.length || (lanNets.length && ips.some(ip => lanNets.some(n => ipInNet(ip, n))))) continue;
+        if (!lanNets.length && !ips.some(ip => ip.startsWith('192.168.86.'))) continue;
+        const ip = ips[0];
+        // Google Wifi usa 192.168.86.0/24; si hay uno solo, lo de afuera de las redes del router es suyo
+        const ap = natAps.find(n => discovered.find(d => d.id === n.id)?.device_type === 'google_wifi' && ip.startsWith('192.168.86.'))
+          ?? (natAps.length === 1 ? natAps[0] : undefined);
+        if (!ap) continue;
+        const g = behind.get(ap.id) ?? { net: ip.replace(/\.\d+$/, '.x'), pcs: [] };
+        g.pcs.push(r.hostname);
+        behind.set(ap.id, g);
+      }
+      for (const [id, g] of behind) {
+        const n = natAps.find(x => x.id === id)!;
+        const d = n.data as DeviceNodeData;
+        d.note = [d.note, `Red propia ${g.net} (NAT) · detrás: ${g.pcs.sort().join(', ')}`].filter(Boolean).join(' · ');
+        if (d.status === 'up' || d.status === 'unknown') d.statusText = 'Modo router: pasarlo a puente (bridge)';
+      }
+    }
+
     // Routers del cliente en otros sitios (fuera de esta vista): para nombrar el otro extremo de un túnel
     const { data: clientRouters } = await supabase.from('services')
       .select('id, name, business_name, ip_public, specifications, sites(name)')

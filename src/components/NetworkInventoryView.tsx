@@ -107,10 +107,13 @@ export function NetworkInventoryView() {
   }, [clientId]);
 
   const { rows, unusedNas, sharedNas, accessByUser, entraNoMe } = useMemo(() => {
+    // Google Wifi en modo router (NAT) reparte 192.168.86.x: lo que está ahí el MikroTik no lo ve
+    const hasGoogle = devs.some(d => d.device_type === 'google_wifi');
     const rows: Row[] = devs.map(d => {
       const svc = (d.service_id && svcById.get(d.service_id)) || d.ips.map(ip => svcByIp.get(ip)).find(Boolean);
       let kind = svc ? (svc.vmHost ? `VM en ${svc.vmHost}` : 'Servicio del catálogo') : (d.device_type && TYPE_LABEL[d.device_type]) || '';
       if (d.macs.some(virtualMac) && !kind.startsWith('VM')) kind = kind ? `${kind} · máquina virtual` : 'Máquina virtual';
+      const behindNat = hasGoogle && d.ips.length > 0 && d.ips.every(ip => ip.startsWith('192.168.86.'));
       const r: Row = {
         key: d.device_key, ips: d.ips, macs: d.macs,
         name: svc?.name ?? d.name ?? '', nameFrom: svc ? 'catálogo' : d.name_from ?? '',
@@ -120,6 +123,7 @@ export function NetworkInventoryView() {
       };
       if (r.savedNas && r.nasUsers.length && !r.nasUsers.some(n => n.toLowerCase() === r.savedNas.toLowerCase().split('\\').pop()))
         r.flags.push(`guarda "${r.savedNas}" pero entra al NAS como ${r.nasUsers.join(', ')}`);
+      if (behindNat) r.flags.push('detrás del Google Wifi en modo router (NAT): el MikroTik no lo ve ni lo filtra; pasar el Google Wifi a modo puente');
       if (r.nasUsers.length > 1) r.flags.push('varios usuarios del NAS desde este equipo');
       if (!r.inNetwork && d.sources.includes('nas') && !d.sources.some(x => x === 'agente' || x === 'manageengine' || x === 'entra'))
         r.flags.push('no está en la red ahora (visto solo en el NAS)');
@@ -127,6 +131,7 @@ export function NetworkInventoryView() {
       const isWindows = !kind && d.sources.some(x => x === 'agente' || x === 'nas' || x === 'entra' || x === 'manageengine');
       if (isWindows) r.me = d.managengine;
       if (isWindows && r.inNetwork && !d.sources.includes('agente')) r.flags.push('PC sin agente');
+      if (behindNat) { r.inNetwork = true; r.port = r.port || 'Wi-Fi del Google Wifi (NAT)'; }
       return r;
     });
     const byNas = new Map<string, number>();
