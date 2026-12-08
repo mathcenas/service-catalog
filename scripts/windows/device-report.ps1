@@ -1,7 +1,7 @@
 ﻿param([switch]$Console, [switch]$Apps)
 # =============================================================
 # device-report.ps1 — Inventario de equipo para Service Catalog
-# v2.1.7
+# v2.1.8
 #
 # ── Qué hace ─────────────────────────────────────────────────
 # Junta los datos del equipo y del usuario logueado y los manda
@@ -9,6 +9,7 @@
 #   Hostname, IP LAN, usuario Windows, usuario M365, usuario NAS,
 #   SO, Office/M365, Copilot, fabricante/modelo/serie, RAM, disco,
 #   licencia de Office/M365 en uso (2.1: producto, estado, cuenta).
+# 2.1.8: cuentas leídas de todos los campos de Office y de OneDrive.
 # 2.1.7: todas las cuentas con sesión en Office (email, tenant, empresa o personal).
 # 2.1.6: también IP y MAC de cada placa conectada (cable y Wi-Fi).
 # 2.1: además crea la tarea "CenasIT apps en uso (<usuario>)", que cada 10 min
@@ -39,7 +40,7 @@
 #   $NAS_HOSTNAME, $OFFICE_TRUSTED_PATHS, $CSV_DESTINO (opcional)
 # =============================================================
 
-$SCRIPT_VERSION = "2.1.7"
+$SCRIPT_VERSION = "2.1.8"
 
 # ╔══════════════════════════════════════════════════════════════╗
 # ║               CONFIGURAR POR CLIENTE                        ║
@@ -153,18 +154,44 @@ if (Test-Path $idRoot) {
 # 2.1.7: TODAS las cuentas con sesión en Office en este perfil (no solo la principal), para ver cuentas
 # personales en PCs de la empresa, cuentas de otro tenant y en cuántos equipos usa cada cuenta su licencia.
 # Personal = cuenta Microsoft (LiveId / tenant de consumidores); empresa = cuenta de Entra ID con TenantId.
+# 2.1.8: el mail no siempre está en EmailAddress (según la versión de Office está en SignInName, UserName o
+# FriendlyName), y se suman las cuentas de OneDrive (empresa con su tenant, y la personal).
 $MSA_TENANT = '9188040d-6c67-4c5b-b112-36a304b66dad'
-$officeAccounts = @()
+$acctMap = [ordered]@{}
+function Add-OfficeAccount([string]$email, [string]$tenant, [bool]$personal) {
+    $email = "$email".Trim().ToLower()
+    if ($email -notmatch '^[^@\s]+@[^@\s]+\.[^@\s]+$') { return }
+    $tenant = "$tenant".Trim('{', '}', ' ').ToLower()
+    if (-not $tenant -or $tenant -eq $MSA_TENANT) { $personal = $true }
+    $prev = $acctMap[$email]
+    # Si la misma cuenta aparece con y sin tenant, vale la que trae el tenant
+    if ($prev -and $prev.tenant_id) { return }
+    $script:acctMap[$email] = @{ email = $email; tenant_id = $(if ($personal) { "" } else { $tenant }); kind = $(if ($personal) { "personal" } else { "empresa" }) }
+}
 if (Test-Path $idRoot) {
-    $officeAccounts = @(Get-ChildItem $idRoot -ErrorAction SilentlyContinue |
-        ForEach-Object { Get-ItemProperty $_.PSPath -ErrorAction SilentlyContinue } |
-        Where-Object { $_.PSObject.Properties['EmailAddress'] -and $_.EmailAddress } |
-        ForEach-Object {
-            $tp = $_.PSObject.Properties['TenantId']; $pp = $_.PSObject.Properties['ProviderId']
-            $tenant = if ($tp) { "$($tp.Value)".ToLower() } else { "" }
-            $personal = ($pp -and "$($pp.Value)" -match 'LiveId|MSA') -or -not $tenant -or $tenant -eq $MSA_TENANT
-            @{ email = "$($_.EmailAddress)".ToLower(); tenant_id = if ($personal) { "" } else { $tenant }; kind = if ($personal) { "personal" } else { "empresa" } }
-        } | Sort-Object { $_.email } -Unique)
+    foreach ($idn in (Get-ChildItem $idRoot -ErrorAction SilentlyContinue | ForEach-Object { Get-ItemProperty $_.PSPath -ErrorAction SilentlyContinue })) {
+        $email = ''
+        foreach ($f in 'EmailAddress', 'SignInName', 'UserName', 'FriendlyName') {
+            $pv = $idn.PSObject.Properties[$f]
+            if ($pv -and "$($pv.Value)" -match '@') { $email = "$($pv.Value)"; break }
+        }
+        $tp = $idn.PSObject.Properties['TenantId']; $pp = $idn.PSObject.Properties['ProviderId']
+        $personal = [bool]($pp -and "$($pp.Value)" -match 'LiveId|MSA|Consumer')
+        Add-OfficeAccount $email $(if ($tp) { "$($tp.Value)" } else { "" }) $personal
+    }
+}
+$odRoot = "HKCU:\SOFTWARE\Microsoft\OneDrive\Accounts"
+if (Test-Path $odRoot) {
+    foreach ($od in (Get-ChildItem $odRoot -ErrorAction SilentlyContinue)) {
+        $op = Get-ItemProperty $od.PSPath -ErrorAction SilentlyContinue
+        $ue = $op.PSObject.Properties['UserEmail']; if (-not $ue) { continue }
+        $ct = $op.PSObject.Properties['ConfiguredTenantId']
+        Add-OfficeAccount "$($ue.Value)" $(if ($ct) { "$($ct.Value)" } else { "" }) ($od.PSChildName -eq 'Personal')
+    }
+}
+$officeAccounts = @($acctMap.Values)
+if (-not $m365User -and $officeAccounts.Count) {
+    $m365User = (@($officeAccounts | Where-Object { $_.kind -eq 'empresa' }) + @($officeAccounts))[0].email
 }
 
 # Fallback: leer de la clave Teams/OneDrive si Office no registra nada
@@ -317,7 +344,10 @@ if ($licIds.Count -gt 0) {
     # ej. una de cristar.onmicrosoft.com y otra de chapalia, cada licencia queda con la suya)
     $licTenant = if ($mine -and $mine.TenantId) { "$($mine.TenantId)" } else { "" }
     $licAccount = $m365User
-    if ($licTenant -and (Test-Path $idRoot)) {
+    # 2.1.8: la cuenta del mismo tenant entre todas las que tienen sesión (Office u OneDrive)
+    $sameTenant = @($officeAccounts | Where-Object { $licTenant -and $_.tenant_id -eq $licTenant.ToLower() })
+    if ($sameTenant.Count) { $licAccount = $sameTenant[0].email }
+    elseif ($licTenant -and (Test-Path $idRoot)) {
         foreach ($idn in (Get-ChildItem $idRoot -ErrorAction SilentlyContinue | ForEach-Object { Get-ItemProperty $_.PSPath -ErrorAction SilentlyContinue })) {
             $tp = $idn.PSObject.Properties['TenantId']; $ep = $idn.PSObject.Properties['EmailAddress']
             if ($tp -and $ep -and "$($tp.Value)" -eq $licTenant -and $ep.Value) { $licAccount = "$($ep.Value)"; break }
