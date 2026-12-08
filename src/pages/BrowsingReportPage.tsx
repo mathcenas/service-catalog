@@ -9,9 +9,11 @@ import { summarizeBlocks, type Beat } from '../components/share/BrowsingBlocks';
 
 type AppStat = { app: string; today: number; week: number; last: string | null; days: { day: string; n: number }[]; first_today?: string | null; last_today?: string | null; active_days?: number };
 type Device = { device: string; name: string; pcs?: string[]; ips?: string[]; last_report: string; blocked: AppStat[]; allowed: AppStat[] };
-type Equipo = { name: string; user: string | null; office: string | null; license_ok: boolean | null; personal_license: boolean; copilot: boolean; last: string | null; source: 'agente' | 'inventario'; account?: string | null; licenses?: string[]; antivirus?: string | null };
+type Equipo = { name: string; user: string | null; office: string | null; license_ok: boolean | null; personal_license: boolean; copilot: boolean; last: string | null; source: 'agente' | 'inventario'; account?: string | null; licenses?: string[]; antivirus?: string | null;
+  /** Cuentas con sesión en Office (device-report 2.1.7) */ accounts?: { email: string; kind: string; foreign?: boolean }[] };
+type Cuenta = { email: string; license: string | null; devices: number; max_devices: number; equipos: string[] };
 type Licencia = { name: string; quantity: number; unit: string; kind: string; in_use: number; devices?: number; max_devices?: number | null };
-type Data = { client: string | null; label: string | null; share_path?: string | null; days: string[]; devices: Device[]; beats: Beat[]; equipos?: Equipo[]; licencias?: Licencia[] };
+type Data = { client: string | null; label: string | null; share_path?: string | null; days: string[]; devices: Device[]; beats: Beat[]; equipos?: Equipo[]; licencias?: Licencia[]; cuentas?: Cuenta[] };
 
 const SUPABASE_URL = import.meta.env.VITE_SUPABASE_URL as string;
 const fmt = (n: number) => n.toLocaleString('es-UY');
@@ -52,7 +54,7 @@ const officeKind = (e: Equipo) => {
 // Versiones de Office que Microsoft ya no actualiza (2016 y 2019 dejaron de tener soporte en octubre de 2025)
 const OUT_OF_SUPPORT = new Set(['Office 2010', 'Office 2013', 'Office 2016', 'Office 2019']);
 
-function EquiposOffice({ equipos, licencias }: { equipos: Equipo[]; licencias: Licencia[] }) {
+function EquiposOffice({ equipos, licencias, cuentas = [] }: { equipos: Equipo[]; licencias: Licencia[]; cuentas?: Cuenta[] }) {
   const [kind, setKind] = useState<string | null>(null);
   const [lic, setLic] = useState<string | null>(null);   // filtro por licencia (tocar la tarjeta)
   const [q, setQ] = useState('');
@@ -61,7 +63,10 @@ function EquiposOffice({ equipos, licencias }: { equipos: Equipo[]; licencias: L
   const chips = [...counts.entries()].sort((a, b) => (a[0] === 'Sin Office' ? 1 : 0) - (b[0] === 'Sin Office' ? 1 : 0) || b[1] - a[1]);
   const noLic = equipos.filter(e => e.license_ok === false).length;
   const oldOffice = equipos.filter(e => OUT_OF_SUPPORT.has(officeKind(e))).length;
-  const personal = equipos.filter(e => e.personal_license).length;
+  // Cuenta personal de Microsoft en la PC: la licencia Familia/Personal o una cuenta personal con sesión en Office
+  const hasPersonal = (e: Equipo) => e.personal_license || (e.accounts ?? []).some(a => a.kind === 'personal');
+  const personal = equipos.filter(hasPersonal).length;
+  const foreign = equipos.filter(e => (e.accounts ?? []).some(a => a.foreign)).length;
   // Dentro de Microsoft 365: por tenant de la empresa (cristar, chapalia…) y la Familia/Home compartida
   const avNames = new Set(licencias.filter(l => l.kind === 'antivirus').map(l => l.name));
   const m365Lics = licencias.filter(l => l.kind === 'm365' || l.kind === 'm365_personal');
@@ -71,7 +76,7 @@ function EquiposOffice({ equipos, licencias }: { equipos: Equipo[]; licencias: L
   const NONE = '__sin_licencia__';
   const shown = equipos.filter(e => (!kind || officeKind(e) === kind)
     && (!lic || (lic === NONE ? !officeLics(e).length : (e.licenses ?? []).includes(lic)))
-    && (!q || `${e.name} ${e.user ?? ''} ${e.office ?? ''}`.toLowerCase().includes(q.toLowerCase())));
+    && (!q || `${e.name} ${e.user ?? ''} ${e.office ?? ''} ${(e.accounts ?? []).map(a => a.email).join(' ')} ${e.account ?? ''}`.toLowerCase().includes(q.toLowerCase())));
   const chip = (on: boolean) => `text-xs px-2.5 py-1 rounded-full border transition-colors ${on ? 'bg-[#06B6D4]/20 border-[#06B6D4]/60 text-white' : 'border-white/10 text-slate-300 hover:border-white/30'}`;
   return (
     <section className="bg-[#1E293B] rounded-xl border border-white/5 p-5 space-y-4">
@@ -101,6 +106,29 @@ function EquiposOffice({ equipos, licencias }: { equipos: Equipo[]; licencias: L
         </div>
       )}
 
+      {/* M365 de empresa: cada usuario puede usar Office en hasta 5 equipos. Tocar una cuenta filtra sus equipos. */}
+      {cuentas.length > 0 && (
+        <div>
+          <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 mb-1.5">Cuentas de Microsoft 365 · equipos que usa cada una (hasta 5)</p>
+          <ul className="grid gap-x-6 gap-y-1 sm:grid-cols-2">
+            {cuentas.map(c => {
+              const tone = c.devices > c.max_devices ? 'text-red-400' : c.devices >= c.max_devices - 1 ? 'text-amber-400' : 'text-slate-400';
+              const lic = licencias.find(l => l.name === c.license);
+              return (
+                <li key={c.email} className="min-w-0">
+                  <button onClick={() => setQ(q === c.email ? '' : c.email)} title={c.equipos.join(', ')}
+                    className={`w-full flex items-baseline gap-2 text-left text-xs rounded px-1 -mx-1 hover:bg-white/5 ${q === c.email ? 'bg-white/5' : ''}`}>
+                    <span className="text-slate-200 truncate min-w-0 flex-1">{c.email}</span>
+                    {lic && <span className="text-[#06B6D4] shrink-0">{shortLic(lic)}</span>}
+                    <span className={`tabular-nums shrink-0 ${tone}`}>{c.devices} de {c.max_devices}</span>
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      )}
+
       <div className="flex flex-wrap items-center gap-2">
         <button className={chip(!kind && !lic)} onClick={() => { setKind(null); setLic(null); }}>Todos ({equipos.length})</button>
         {lic && lic !== NONE && !m365Lics.some(l => l.name === lic) && <span className="text-xs text-[#06B6D4]">Licencia: {lic}</span>}
@@ -109,7 +137,7 @@ function EquiposOffice({ equipos, licencias }: { equipos: Equipo[]; licencias: L
             {k} ({n}){OUT_OF_SUPPORT.has(k) && <span className="text-amber-400"> ·  sin soporte</span>}
           </button>
         ))}
-        <input value={q} onChange={e => setQ(e.target.value)} placeholder="Buscar equipo o usuario"
+        <input value={q} onChange={e => setQ(e.target.value)} placeholder="Buscar equipo, usuario o cuenta"
           className="ml-auto bg-[#0B192C] border border-white/10 rounded-lg px-2.5 py-1 text-xs text-slate-200 placeholder:text-slate-500 w-44" />
       </div>
       {kind === 'Microsoft 365' && m365Lics.length > 0 && (
@@ -125,12 +153,13 @@ function EquiposOffice({ equipos, licencias }: { equipos: Equipo[]; licencias: L
           })()}
         </div>
       )}
-      {(oldOffice > 0 || noLic > 0 || personal > 0) && (
+      {(oldOffice > 0 || noLic > 0 || personal > 0 || foreign > 0) && (
         <p className="text-xs text-amber-400">
           {[
             oldOffice > 0 && `${oldOffice} con un Office que Microsoft ya no actualiza (2010 a 2019): conviene pasarlos a Microsoft 365 o a Office 2024`,
             noLic > 0 && `${noLic} con la licencia sin activar`,
             personal > 0 && `${personal} con una cuenta personal de Microsoft además de la de la empresa`,
+            foreign > 0 && `${foreign} con una cuenta de otra empresa`,
           ].filter(Boolean).join(' · ')}
         </p>
       )}
@@ -159,13 +188,18 @@ function EquiposOffice({ equipos, licencias }: { equipos: Equipo[]; licencias: L
               </td>
               <td className="block md:table-cell md:py-2.5 md:pr-4 min-w-0">
                 {!!officeLics(e).length && <p className="text-xs text-[#06B6D4]">{officeLics(e).join(' · ')}</p>}
-                {e.account && <p className="text-xs text-slate-400 break-all">{e.account}</p>}
+                {e.accounts?.length
+                  ? e.accounts.map(a => (
+                      <p key={a.email} className={`text-xs break-all ${a.kind === 'personal' || a.foreign ? 'text-amber-400' : 'text-slate-400'}`}>
+                        {a.email}{a.kind === 'personal' ? ' (personal)' : a.foreign ? ' (otra empresa)' : ''}
+                      </p>))
+                  : e.account && <p className="text-xs text-slate-400 break-all">{e.account}</p>}
                 {e.antivirus && <p className="text-[11px] text-slate-500">Antivirus: {e.antivirus}</p>}
               </td>
               <td className="block md:table-cell md:py-2.5 text-xs whitespace-nowrap">
                 {e.license_ok === true && <span className="text-emerald-400">Activa</span>}
                 {e.license_ok === false && <span className="text-amber-400">Sin activar</span>}
-                {e.personal_license && <span className="text-amber-400">{e.license_ok !== null ? ' · ' : ''}+ cuenta personal</span>}
+                {hasPersonal(e) && <span className="text-amber-400">{e.license_ok !== null ? ' · ' : ''}+ cuenta personal</span>}
                 {e.last && <span className="block text-slate-500">visto {new Date(e.last).toLocaleDateString('es-UY')}</span>}
               </td>
             </tr>
@@ -213,7 +247,7 @@ export function BrowsingReportPage({ token }: { token: string }) {
   const showEquipos = hasEquipos && (tab === 'equipos' || !hasNav);
   const navCount = sortedDevices.length;
   const weekBlocks = sortedDevices.reduce((n, d) => n + d.blocked.reduce((m, x) => m + x.week, 0), 0);
-  const officeAlerts = (data?.equipos ?? []).filter(e => e.license_ok === false || e.personal_license || OUT_OF_SUPPORT.has(officeKind(e))).length;
+  const officeAlerts = (data?.equipos ?? []).filter(e => e.license_ok === false || e.personal_license || (e.accounts ?? []).some(a => a.kind === 'personal' || a.foreign) || OUT_OF_SUPPORT.has(officeKind(e))).length;
 
   return (
     <div className="min-h-screen bg-[#0B192C] text-slate-200">
@@ -328,7 +362,7 @@ export function BrowsingReportPage({ token }: { token: string }) {
         </div>
         )}
 
-        {showEquipos && <EquiposOffice equipos={data!.equipos!} licencias={data!.licencias ?? []} />}
+        {showEquipos && <EquiposOffice equipos={data!.equipos!} licencias={data!.licencias ?? []} cuentas={data!.cuentas ?? []} />}
 
         {ruleRows.map(r => (
           <section key={r.device} className="bg-[#1E293B] rounded-xl border border-white/5 p-5">

@@ -1,7 +1,7 @@
 ﻿param([switch]$Console, [switch]$Apps)
 # =============================================================
 # device-report.ps1 — Inventario de equipo para Service Catalog
-# v2.1.6
+# v2.1.7
 #
 # ── Qué hace ─────────────────────────────────────────────────
 # Junta los datos del equipo y del usuario logueado y los manda
@@ -9,6 +9,7 @@
 #   Hostname, IP LAN, usuario Windows, usuario M365, usuario NAS,
 #   SO, Office/M365, Copilot, fabricante/modelo/serie, RAM, disco,
 #   licencia de Office/M365 en uso (2.1: producto, estado, cuenta).
+# 2.1.7: todas las cuentas con sesión en Office (email, tenant, empresa o personal).
 # 2.1.6: también IP y MAC de cada placa conectada (cable y Wi-Fi).
 # 2.1: además crea la tarea "CenasIT apps en uso (<usuario>)", que cada 10 min
 #   informa qué apps de $APPS_MAP tiene abiertas el usuario (Word, Excel,
@@ -38,7 +39,7 @@
 #   $NAS_HOSTNAME, $OFFICE_TRUSTED_PATHS, $CSV_DESTINO (opcional)
 # =============================================================
 
-$SCRIPT_VERSION = "2.1.6"
+$SCRIPT_VERSION = "2.1.7"
 
 # ╔══════════════════════════════════════════════════════════════╗
 # ║               CONFIGURAR POR CLIENTE                        ║
@@ -147,6 +148,23 @@ if (Test-Path $idRoot) {
         if (-not $best) { $best = $accounts[0] }
         $m365User = if ($best.EmailAddress) { $best.EmailAddress } else { $best.FriendlyName }
     }
+}
+
+# 2.1.7: TODAS las cuentas con sesión en Office en este perfil (no solo la principal), para ver cuentas
+# personales en PCs de la empresa, cuentas de otro tenant y en cuántos equipos usa cada cuenta su licencia.
+# Personal = cuenta Microsoft (LiveId / tenant de consumidores); empresa = cuenta de Entra ID con TenantId.
+$MSA_TENANT = '9188040d-6c67-4c5b-b112-36a304b66dad'
+$officeAccounts = @()
+if (Test-Path $idRoot) {
+    $officeAccounts = @(Get-ChildItem $idRoot -ErrorAction SilentlyContinue |
+        ForEach-Object { Get-ItemProperty $_.PSPath -ErrorAction SilentlyContinue } |
+        Where-Object { $_.PSObject.Properties['EmailAddress'] -and $_.EmailAddress } |
+        ForEach-Object {
+            $tp = $_.PSObject.Properties['TenantId']; $pp = $_.PSObject.Properties['ProviderId']
+            $tenant = if ($tp) { "$($tp.Value)".ToLower() } else { "" }
+            $personal = ($pp -and "$($pp.Value)" -match 'LiveId|MSA') -or -not $tenant -or $tenant -eq $MSA_TENANT
+            @{ email = "$($_.EmailAddress)".ToLower(); tenant_id = if ($personal) { "" } else { $tenant }; kind = if ($personal) { "personal" } else { "empresa" } }
+        } | Sort-Object { $_.email } -Unique)
 }
 
 # Fallback: leer de la clave Teams/OneDrive si Office no registra nada
@@ -384,6 +402,7 @@ if ($DEVICE_SERVICE_ID -and $DEVICE_INGEST_SECRET -and $ANON_KEY -and $PORTAL_UR
         office         = $officeVersion
         has_copilot    = [bool]$hasCopilot
         office_license = $officeLicense
+        office_accounts = $officeAccounts
         hardware       = $hardware
         script_version = $SCRIPT_VERSION
     } | ConvertTo-Json -Compress -Depth 4
@@ -419,6 +438,7 @@ $row = [PSCustomObject]@{
 }
 
 if ($Console) { $row | Format-Table -AutoSize }
+if ($Console -and $officeAccounts.Count) { Write-Host "Cuentas en Office: $(($officeAccounts | ForEach-Object { "$($_.email) ($($_.kind))" }) -join ', ')" }
 
 # ── Escribir CSV (opcional, modo v1) ───────────────────────────
 if ($CSV_DESTINO) {

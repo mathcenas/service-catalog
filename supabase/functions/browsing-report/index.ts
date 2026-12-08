@@ -120,7 +120,7 @@ Deno.serve(async (req: Request) => {
   // Equipos del cliente: reporte del agente (device_reports) y, para los que no reportan, el último CSV de
   // ManageEngine importado en el inventario. Solo nombre, usuario de Windows, Office/licencia y última vez visto.
   const { data: dr } = await supabase.from("device_reports")
-    .select("hostname, local_user, m365_user, office, office_license, has_copilot, reported_at, hardware")
+    .select("hostname, local_user, m365_user, office, office_license, office_accounts, has_copilot, reported_at, hardware")
     .eq("client_id", tk.client_id).order("hostname");
   const { data: me } = await supabase.from("inventory_imports")
     .select("data").eq("client_id", tk.client_id).eq("type", "managengine").order("imported_at", { ascending: false }).limit(1);
@@ -179,6 +179,39 @@ Deno.serve(async (req: Request) => {
       blocked: summarize(d.blocked), allowed: summarize(d.allowed) };
   });
 
+  // Cuentas con sesión en Office (device-report 2.1.7; antes, solo la de la licencia). Por cuenta de empresa:
+  // en cuántos equipos está (M365 de empresa permite hasta 5 por usuario) y a qué licencia corresponde.
+  // Se marcan las personales en PCs de la empresa y las de un tenant que no es de ninguna licencia del cliente.
+  const m365 = ((lics ?? []) as any[]).filter(l => l.usage_kind === "m365");
+  const licOfTenant = (t: string | null, email: string) => m365.find(l => l.usage_match && (
+    String(l.usage_match).toLowerCase() === String(t ?? "").toLowerCase() || email.endsWith("@" + String(l.usage_match).toLowerCase())))?.software_name ?? null;
+  const byAccount = new Map<string, { email: string; license: string | null; devices: Set<string> }>();
+  for (const r of (dr ?? []) as any[]) {
+    if (isHidden(r.hostname)) continue;
+    const k = key(r.hostname);
+    const pc = pcs.get(k);
+    if (!pc) continue;
+    let accs: { email: string; tenant_id: string | null; kind: string }[] = Array.isArray(r.office_accounts) ? r.office_accounts : [];
+    // Scripts < 2.1.7: solo la cuenta de la licencia, a veces sin tenant (se toma la licencia que ya le asignó license_usage)
+    if (!accs.length && r.office_license?.account)
+      accs = [{ email: String(r.office_license.account).toLowerCase(), tenant_id: r.office_license.tenant_id ?? null,
+        kind: r.office_license.kind === "personal" ? "personal" : "empresa" }];
+    const pcM365 = m365.find(l => ((pc.licenses as string[]) ?? []).includes(l.software_name))?.software_name ?? null;
+    pc.accounts = accs.map(a => {
+      const license = a.kind === "empresa" ? (licOfTenant(a.tenant_id, a.email) ?? (a.tenant_id ? null : pcM365)) : null;
+      if (a.kind === "empresa") {
+        const g = byAccount.get(a.email) ?? { email: a.email, license, devices: new Set<string>() };
+        g.devices.add(k);
+        g.license = g.license ?? license;
+        byAccount.set(a.email, g);
+      }
+      // "Otra empresa": cuenta de empresa con un tenant conocido que no es de ninguna licencia del cliente
+      return { email: a.email, kind: a.kind, foreign: a.kind === "empresa" && !!a.tenant_id && m365.length > 0 && !license };
+    });
+  }
+  const cuentas = [...byAccount.values()].map(g => ({ email: g.email, license: g.license, devices: g.devices.size, max_devices: 5, equipos: [...g.devices].sort() }))
+    .sort((a, b) => b.devices - a.devices || a.email.localeCompare(b.email));
+
   const equipos = [...pcs.values()].sort((a, b) => String(a.name).localeCompare(String(b.name)));
-  return json({ client, label: tk.label, share_path, days, devices, beats, equipos, licencias });
+  return json({ client, label: tk.label, share_path, days, devices, beats, equipos, licencias, cuentas });
 });
