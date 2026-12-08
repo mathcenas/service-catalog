@@ -51,15 +51,22 @@ const officeKind = (e: Equipo) => {
   if (/libreoffice/i.test(o)) return 'LibreOffice';
   return o.replace(/\s*\(.*?\)\s*/g, ' ').trim();
 };
+// Familia para los filtros: las versiones de compra única (2010…2024) van juntas como "Office legacy"
+const LEGACY = 'Office legacy';
+const officeFamily = (e: Equipo) => /^Office \d{4}$/.test(officeKind(e)) ? LEGACY : officeKind(e);
 // Versiones de Office que Microsoft ya no actualiza (2016 y 2019 dejaron de tener soporte en octubre de 2025)
 const OUT_OF_SUPPORT = new Set(['Office 2010', 'Office 2013', 'Office 2016', 'Office 2019']);
 
 function EquiposOffice({ equipos, licencias, cuentas = [] }: { equipos: Equipo[]; licencias: Licencia[]; cuentas?: Cuenta[] }) {
   const [kind, setKind] = useState<string | null>(null);
   const [lic, setLic] = useState<string | null>(null);   // filtro por licencia (tocar la tarjeta)
+  const [ver, setVer] = useState<string | null>(null);   // dentro de Office legacy: una versión
   const [q, setQ] = useState('');
   const counts = new Map<string, number>();
-  for (const e of equipos) counts.set(officeKind(e), (counts.get(officeKind(e)) ?? 0) + 1);
+  for (const e of equipos) counts.set(officeFamily(e), (counts.get(officeFamily(e)) ?? 0) + 1);
+  const legacy = equipos.filter(e => officeFamily(e) === LEGACY);
+  const legacyVers = [...new Set(legacy.map(officeKind))].sort();
+  const pickKind = (k: string | null) => { setKind(k); setVer(null); };
   const chips = [...counts.entries()].sort((a, b) => (a[0] === 'Sin Office' ? 1 : 0) - (b[0] === 'Sin Office' ? 1 : 0) || b[1] - a[1]);
   const noLic = equipos.filter(e => e.license_ok === false).length;
   const oldOffice = equipos.filter(e => OUT_OF_SUPPORT.has(officeKind(e))).length;
@@ -74,7 +81,7 @@ function EquiposOffice({ equipos, licencias, cuentas = [] }: { equipos: Equipo[]
     : (l.name.match(/\(([^.)\s]+)[.)]/)?.[1] ?? l.name);
   const officeLics = (e: Equipo) => (e.licenses ?? []).filter(n => !avNames.has(n));
   const NONE = '__sin_licencia__';
-  const shown = equipos.filter(e => (!kind || officeKind(e) === kind)
+  const shown = equipos.filter(e => (!kind || officeFamily(e) === kind) && (!ver || officeKind(e) === ver)
     && (!lic || (lic === NONE ? !officeLics(e).length : (e.licenses ?? []).includes(lic)))
     && (!q || `${e.name} ${e.user ?? ''} ${e.office ?? ''} ${(e.accounts ?? []).map(a => a.email).join(' ')} ${e.account ?? ''}`.toLowerCase().includes(q.toLowerCase())));
   const chip = (on: boolean) => `text-xs px-2.5 py-1 rounded-full border transition-colors ${on ? 'bg-[#06B6D4]/20 border-[#06B6D4]/60 text-white' : 'border-white/10 text-slate-300 hover:border-white/30'}`;
@@ -107,7 +114,7 @@ function EquiposOffice({ equipos, licencias, cuentas = [] }: { equipos: Equipo[]
       )}
 
       {/* M365 de empresa: cada usuario puede usar Office en hasta 5 equipos. Tocar una cuenta filtra sus equipos. */}
-      {cuentas.length > 0 && (
+      {(cuentas.length > 0 || legacy.length > 0) && (
         <div>
           <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 mb-1.5">Cuentas de Microsoft 365 · equipos que usa cada una (hasta 5)</p>
           <ul className="grid gap-x-6 gap-y-1 sm:grid-cols-2">
@@ -125,16 +132,27 @@ function EquiposOffice({ equipos, licencias, cuentas = [] }: { equipos: Equipo[]
                 </li>
               );
             })}
+            {/* Office de compra única: no usa cuenta, la licencia va con el equipo */}
+            {legacy.length > 0 && (
+              <li className="min-w-0">
+                <button onClick={() => pickKind(kind === LEGACY ? null : LEGACY)} title={legacy.map(e => e.name).join(', ')}
+                  className={`w-full flex items-baseline gap-2 text-left text-xs rounded px-1 -mx-1 hover:bg-white/5 ${kind === LEGACY ? 'bg-white/5' : ''}`}>
+                  <span className="text-slate-200 truncate min-w-0 flex-1">{LEGACY} <span className="text-slate-500">· sin cuenta, va con el equipo</span></span>
+                  <span className={`shrink-0 ${legacyVers.some(v => OUT_OF_SUPPORT.has(v)) ? 'text-amber-400' : 'text-slate-400'}`}>{legacyVers.join(', ')}</span>
+                  <span className="tabular-nums shrink-0 text-slate-400">{legacy.length} {legacy.length === 1 ? 'equipo' : 'equipos'}</span>
+                </button>
+              </li>
+            )}
           </ul>
         </div>
       )}
 
       <div className="flex flex-wrap items-center gap-2">
-        <button className={chip(!kind && !lic)} onClick={() => { setKind(null); setLic(null); }}>Todos ({equipos.length})</button>
+        <button className={chip(!kind && !lic)} onClick={() => { pickKind(null); setLic(null); }}>Todos ({equipos.length})</button>
         {lic && lic !== NONE && !m365Lics.some(l => l.name === lic) && <span className="text-xs text-[#06B6D4]">Licencia: {lic}</span>}
         {chips.map(([k, n]) => (
-          <button key={k} className={chip(kind === k)} onClick={() => setKind(kind === k ? null : k)}>
-            {k} ({n}){OUT_OF_SUPPORT.has(k) && <span className="text-amber-400"> ·  sin soporte</span>}
+          <button key={k} className={chip(kind === k)} onClick={() => pickKind(kind === k ? null : k)}>
+            {k} ({n}){k === LEGACY && legacyVers.some(v => OUT_OF_SUPPORT.has(v)) && <span className="text-amber-400"> ·  sin soporte</span>}
           </button>
         ))}
         <input value={q} onChange={e => setQ(e.target.value)} placeholder="Buscar equipo, usuario o cuenta"
@@ -151,6 +169,16 @@ function EquiposOffice({ equipos, licencias, cuentas = [] }: { equipos: Equipo[]
             const n = equipos.filter(e => officeKind(e) === kind && !officeLics(e).length).length;
             return n > 0 && <button className={chip(lic === NONE)} onClick={() => setLic(lic === NONE ? null : NONE)}>Sin identificar ({n})</button>;
           })()}
+        </div>
+      )}
+      {kind === LEGACY && legacyVers.length > 1 && (
+        <div className="flex flex-wrap items-center gap-2 pl-3 border-l-2 border-[#06B6D4]/30">
+          <span className="text-[11px] uppercase tracking-wide text-slate-500">Versión</span>
+          {legacyVers.map(v => (
+            <button key={v} className={chip(ver === v)} onClick={() => setVer(ver === v ? null : v)}>
+              {v} ({legacy.filter(e => officeKind(e) === v).length}){OUT_OF_SUPPORT.has(v) && <span className="text-amber-400"> · sin soporte</span>}
+            </button>
+          ))}
         </div>
       )}
       {(oldOffice > 0 || noLic > 0 || personal > 0 || foreign > 0) && (
