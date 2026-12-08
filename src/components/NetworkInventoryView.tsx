@@ -1,22 +1,24 @@
 import { useEffect, useMemo, useState } from 'react';
 import { supabase } from '../lib/supabase';
 
-// Red → Equipos: un solo tablero por cliente que cruza, por IP:
-//   - el router MikroTik (net_devices: lo que está en la red, MAC y puerto)
-//   - el agente de las PCs (device_reports: nombre, usuario de Windows, usuario del NAS guardado, Office)
-//   - el reporte de usuarios/permisos del NAS (service_acl_snapshots: qué usuario del NAS entra desde cada IP
-//     y con qué nombre de máquina, y a qué carpetas tiene acceso)
-// y marca lo que no cierra: cuentas del NAS compartidas o sin uso, PCs sin agente, el usuario guardado en la PC
-// que no coincide con el que entra al NAS.
+// Red → Equipos: un solo tablero por cliente, una fila por equipo. El cruce lo hace la base (client_devices):
+// por MAC (agente 2.1.6 ↔ router ↔ Wi-Fi), por nombre (agente, DHCP, ManageEngine, Entra, NAS) y, si no hay otra,
+// por IP. Acá se suma lo que es solo de esta vista: qué es cada cosa (servicios del catálogo, tipo del router,
+// máquina virtual), el Office del agente, a qué carpetas del NAS entra cada usuario, y los avisos:
+// cuentas del NAS compartidas o sin uso, PCs sin agente, el usuario guardado en la PC que no coincide con el del NAS.
 
-type NetDev = { ip_address: string | null; mac_address: string; name: string; device_type: string; last_seen: string | null; raw_data: { lan_port?: string; dhcp_host?: string; dhcp_comment?: string } | null; service_id: string | null };
+type Dev = {
+  device_key: string; name: string | null; name_from: string | null; hostname: string | null; macs: string[]; ips: string[];
+  sources: string[]; win_user: string | null; m365_user: string | null; nas_saved: string | null; nas_users: string[];
+  device_type: string | null; port: string | null; service_id: string | null; last_seen: string | null; in_network: boolean;
+  managengine: boolean; entra: boolean;
+};
 type SvcInfo = { id: string; name: string; vmHost: string | null };
-type DevRep = { hostname: string; ip: string | null; local_user: string | null; nas_user: string | null; office: string | null; office_license: { product?: string; state?: string } | null; reported_at: string };
-type AclUser = { name: string; last_login?: string; login_history?: { ip: string; machine: string; timestamp: string }[]; active_sessions?: { ip: string; machine: string }[] };
+type AclUser = { name: string };
 type AclShare = { smb_name?: string; folder_name?: string; users?: { name: string; access: string }[] };
 type Row = {
-  ip: string; mac: string; name: string; nameFrom: string; port: string; seen: string | null;
-  winUser: string; office: string; savedNas: string; nasUsers: { user: string; last: string; active: boolean }[];
+  key: string; ips: string[]; macs: string[]; name: string; nameFrom: string; port: string; seen: string | null;
+  winUser: string; office: string; savedNas: string; nasUsers: string[]; sources: string[];
   flags: string[]; inNetwork: boolean;
   /** ManageEngine: true = tiene el agente (CSV de ME o reporta el device-report); false = PC Windows sin agente */
   me: boolean | null;
@@ -25,33 +27,27 @@ type Row = {
 };
 
 const ipNum = (ip: string) => ip.split('.').reduce((n, x) => n * 256 + (parseInt(x) || 0), 0);
-const portLabel = (p?: string) => !p ? '' : p === 'bridge' ? 'Wi-Fi del router' : /^ether|^sfp/.test(p) ? `Cable · ${p}` : p;
-// Nombre de equipo comparable: sin dominio y cortado a 15 caracteres (el NAS ve el nombre NetBIOS, que Windows corta
-// a 15: "hp-labplantabaj" es "hp-labplantabaja")
-const hostKey = (h: string) => (h || '').trim().toUpperCase().split('.')[0].slice(0, 15);
+const portLabel = (p?: string | null) => !p ? '' : p === 'bridge' ? 'Wi-Fi del router' : /^ether|^sfp/.test(p) ? `Cable · ${p}` : p;
 const TYPE_LABEL: Record<string, string> = { phone: 'Teléfono IP', ap: 'Access Point', google_wifi: 'Access Point', router: 'Router', mikrotik: 'Router',
   switch_managed: 'Switch', switch_unmanaged: 'Switch', server: 'Servidor', nvr: 'NVR (cámaras)', firewall: 'Firewall', workstation: 'PC' };
 // MAC de máquina virtual: VMware, Hyper-V, Proxmox/QEMU, VirtualBox
 const virtualMac = (mac: string) => /^(00:0C:29|00:50:56|00:05:69|00:15:5D|BC:24:11|52:54:00|08:00:27)/i.test(mac);
 const daysAgo = (iso: string | null) => iso ? Math.floor((Date.now() - new Date(iso).getTime()) / 86_400_000) : null;
+const SOURCE_LABEL: Record<string, string> = { agente: 'agente', router: 'router', wifi: 'Wi-Fi', manageengine: 'ManageEngine', entra: 'Entra', nas: 'NAS' };
 
 export function NetworkInventoryView() {
   const [clients, setClients] = useState<{ id: string; company_name: string }[]>([]);
   const [clientId, setClientId] = useState('');
-  const [net, setNet] = useState<NetDev[]>([]);
-  const [reps, setReps] = useState<DevRep[]>([]);
+  const [devs, setDevs] = useState<Dev[]>([]);
+  const [office, setOffice] = useState<Map<string, string>>(new Map());
   const [acl, setAcl] = useState<{ at: string; users: AclUser[]; shares: AclShare[] } | null>(null);
+  const [hasMe, setHasMe] = useState(false);
   const [loading, setLoading] = useState(true);
   const [q, setQ] = useState('');
   const [onlyNoMe, setOnlyNoMe] = useState(false);
-  // Último CSV de ManageEngine y de Entra ID importados en el inventario (nombres de equipo)
-  const [meHosts, setMeHosts] = useState<Set<string> | null>(null);
-  const [entraHosts, setEntraHosts] = useState<string[]>([]);
   // Servicios del catálogo por IP (system-health) y por equipo de red asociado (net_devices.service_id)
   const [svcByIp, setSvcByIp] = useState<Map<string, SvcInfo>>(new Map());
   const [svcById, setSvcById] = useState<Map<string, SvcInfo>>(new Map());
-  // Nombres puestos a mano por MAC en el tablero de Wi-Fi (celulares, impresoras…)
-  const [macLabels, setMacLabels] = useState<Map<string, string>>(new Map());
 
   useEffect(() => {
     (async () => {
@@ -80,36 +76,27 @@ export function NetworkInventoryView() {
         if (h && byId.has(h)) byId.get(x.id)!.vmHost = byId.get(h)!.name;
       }
       setSvcById(byId);
-      const { data: sh } = svcList.length ? await supabase.from('service_heartbeats').select('service_id, payload, received_at')
-        .in('service_id', svcList.map(x => x.id)).eq('source', 'system-health')
-        .gte('received_at', new Date(Date.now() - 3 * 86_400_000).toISOString()).order('received_at', { ascending: false }).limit(500) : { data: [] };
+      const ids = svcList.map(x => x.id);
+      const [{ data: sh }, { data: cd }, { data: dr }, { data: snaps }, { data: meImp }] = await Promise.all([
+        ids.length ? supabase.from('service_heartbeats').select('service_id, payload, received_at')
+          .in('service_id', ids).eq('source', 'system-health')
+          .gte('received_at', new Date(Date.now() - 3 * 86_400_000).toISOString()).order('received_at', { ascending: false }).limit(500) : Promise.resolve({ data: [] }),
+        supabase.rpc('client_devices', { p_client: clientId }),
+        supabase.from('device_reports').select('hostname, office, office_license').eq('client_id', clientId),
+        ids.length ? supabase.from('service_acl_snapshots').select('generated_at, snapshot').in('service_id', ids).order('generated_at', { ascending: false }).limit(20) : Promise.resolve({ data: [] }),
+        supabase.from('inventory_imports').select('id').eq('client_id', clientId).eq('type', 'managengine').limit(1),
+      ]);
       const byIp = new Map<string, SvcInfo>();
       for (const h of (sh ?? []) as { service_id: string; payload: { local_ip?: string; local_ips?: string[] } | null }[]) {
         for (const ip of [h.payload?.local_ip, ...(h.payload?.local_ips ?? [])]) if (ip && !byIp.has(ip) && byId.has(h.service_id)) byIp.set(ip, byId.get(h.service_id)!);
       }
       setSvcByIp(byIp);
-      const { data: wc } = await supabase.from('wifi_clients').select('mac, label, hostname').eq('client_id', clientId);
-      setMacLabels(new Map(((wc ?? []) as { mac: string; label: string | null; hostname: string | null }[])
-        .filter(w => w.label || w.hostname).map(w => [w.mac.toUpperCase(), (w.label || w.hostname)!])));
-      const ids = (svcs ?? []).map((s: { id: string }) => s.id);
-      const [{ data: nd }, { data: dr }, { data: snaps }] = await Promise.all([
-        supabase.from('net_devices').select('ip_address, mac_address, name, device_type, last_seen, raw_data, service_id, sites!inner(client_id)').eq('sites.client_id', clientId),
-        supabase.from('device_reports').select('hostname, ip, local_user, nas_user, office, office_license, reported_at').eq('client_id', clientId),
-        ids.length ? supabase.from('service_acl_snapshots').select('generated_at, snapshot').in('service_id', ids).order('generated_at', { ascending: false }).limit(20) : Promise.resolve({ data: [] }),
-      ]);
-      const { data: imp } = await supabase.from('inventory_imports').select('type, imported_at, data').eq('client_id', clientId)
-        .in('type', ['managengine', 'entra']).order('imported_at', { ascending: false });
-      const lastOf = (t: string) => ((imp ?? []) as { type: string; data: any }[]).find(i => i.type === t)?.data;
-      // ManageEngine: todos los CSV de los 30 días anteriores al último (a veces se exportan dos reportes distintos)
-      const meImports = ((imp ?? []) as { type: string; imported_at: string; data: any }[]).filter(i => i.type === 'managengine');
-      const meCut = meImports[0] ? new Date(meImports[0].imported_at).getTime() - 30 * 86_400_000 : 0;
-      setMeHosts(meImports.length ? new Set(meImports.filter(i => new Date(i.imported_at).getTime() >= meCut)
-        .flatMap(i => ((i.data?.rows ?? []) as { computer: string }[]).map(r => hostKey(r.computer)))) : null);
-      setEntraHosts((((lastOf('entra')?.entraDevices ?? []) as { deviceName: string; trustType?: string }[])).map(d => hostKey(d.deviceName)));
-      setNet((nd ?? []) as unknown as NetDev[]);
-      setReps((dr ?? []) as DevRep[]);
+      setDevs((cd ?? []) as Dev[]);
+      setOffice(new Map(((dr ?? []) as { hostname: string; office: string | null; office_license: { product?: string; state?: string } | null }[])
+        .map(d => [d.hostname.toUpperCase(), [d.office_license?.product ?? d.office, d.office_license?.state].filter(Boolean).join(' · ')])));
+      setHasMe(!!meImp?.length);
       // El reporte del NAS: el más nuevo que tenga usuarios con historial de conexiones (el del OMV)
-      const s = ((snaps ?? []) as { generated_at: string; snapshot: { users?: AclUser[]; shares?: AclShare[] | string } }[])
+      const s = ((snaps ?? []) as { generated_at: string; snapshot: { users?: (AclUser & { login_history?: unknown; active_sessions?: unknown })[]; shares?: AclShare[] | string } }[])
         .find(x => Array.isArray(x.snapshot?.users) && x.snapshot.users.some(u => u.login_history || u.active_sessions));
       if (s) {
         const shares = typeof s.snapshot.shares === 'string' ? JSON.parse(s.snapshot.shares) : (s.snapshot.shares ?? []);
@@ -119,97 +106,50 @@ export function NetworkInventoryView() {
     })();
   }, [clientId]);
 
-  const { rows, unusedNas, sharedNas, accessByUser } = useMemo(() => {
-    const byIp = new Map<string, Row>();
-    const get = (ip: string) => {
-      if (!byIp.has(ip)) byIp.set(ip, { ip, mac: '', name: '', nameFrom: '', port: '', seen: null, winUser: '', office: '', savedNas: '', nasUsers: [], flags: [], inNetwork: false, me: null, kind: '' });
-      return byIp.get(ip)!;
-    };
-    for (const d of net) {
-      if (!d.ip_address) continue;
-      const r = get(d.ip_address);
-      r.inNetwork = true; r.mac = d.mac_address; r.port = portLabel(d.raw_data?.lan_port); r.seen = d.last_seen;
-      if (d.name && d.name !== d.ip_address && d.name !== d.mac_address) {
-        r.name = d.name;
-        r.nameFrom = d.name === d.raw_data?.dhcp_comment ? 'comentario del DHCP' : d.name === d.raw_data?.dhcp_host ? 'DHCP' : 'router';
-      }
-      const tag = macLabels.get(d.mac_address.toUpperCase());
-      if (tag && r.nameFrom !== 'catálogo') { r.name = tag; r.nameFrom = 'etiqueta (Wi-Fi)'; }
-      const svc = (d.service_id && svcById.get(d.service_id)) || svcByIp.get(d.ip_address);
-      if (svc) { r.name = svc.name; r.nameFrom = 'catálogo'; r.kind = svc.vmHost ? `VM en ${svc.vmHost}` : 'Servicio del catálogo'; }
-      else if (TYPE_LABEL[d.device_type]) r.kind = TYPE_LABEL[d.device_type];
-      if (virtualMac(d.mac_address) && !r.kind.startsWith('VM')) r.kind = r.kind ? `${r.kind} · máquina virtual` : 'Máquina virtual';
-    }
-    // Servicios que reportan su IP aunque el router no los haya visto
-    for (const [ip, svc] of svcByIp) {
-      const r = get(ip);
-      if (!r.kind) { r.kind = svc.vmHost ? `VM en ${svc.vmHost}` : 'Servicio del catálogo'; if (!r.name) { r.name = svc.name; r.nameFrom = 'catálogo'; } }
-    }
-    for (const d of reps) {
-      if (!d.ip) continue;
-      const r = get(d.ip);
-      if (r.nameFrom !== 'catálogo') { r.name = d.hostname; r.nameFrom = 'agente'; }
-      r.winUser = d.local_user ?? '';
-      r.office = [d.office_license?.product ?? d.office, d.office_license?.state].filter(Boolean).join(' · ');
-      r.savedNas = d.nas_user ?? '';
-    }
-    const ipsByNas = new Map<string, Set<string>>();
-    for (const u of acl?.users ?? []) {
-      const seen = new Map<string, { last: string; active: boolean; machine: string }>();
-      for (const h of u.login_history ?? []) {
-        const p = seen.get(h.ip);
-        if (!p || h.timestamp > p.last) seen.set(h.ip, { last: h.timestamp, active: p?.active ?? false, machine: h.machine });
-      }
-      for (const a of u.active_sessions ?? []) {
-        const p = seen.get(a.ip);
-        seen.set(a.ip, { last: p?.last ?? '', active: true, machine: p?.machine ?? (a.machine !== a.ip ? a.machine : '') });
-      }
-      for (const [ip, v] of seen) {
-        const r = get(ip);
-        r.nasUsers.push({ user: u.name, last: v.last, active: v.active });
-        if (!r.name && v.machine) { r.name = v.machine; r.nameFrom = 'NAS'; }
-        if (!ipsByNas.has(u.name)) ipsByNas.set(u.name, new Set());
-        ipsByNas.get(u.name)!.add(ip);
-      }
-    }
-    // Avisos por equipo
-    for (const r of byIp.values()) {
-      if (r.savedNas && r.nasUsers.length && !r.nasUsers.some(n => n.user.toLowerCase() === r.savedNas.toLowerCase().split('\\').pop()))
-        r.flags.push(`guarda "${r.savedNas}" pero entra al NAS como ${r.nasUsers.map(n => n.user).join(', ')}`);
+  const { rows, unusedNas, sharedNas, accessByUser, entraNoMe } = useMemo(() => {
+    const rows: Row[] = devs.map(d => {
+      const svc = (d.service_id && svcById.get(d.service_id)) || d.ips.map(ip => svcByIp.get(ip)).find(Boolean);
+      let kind = svc ? (svc.vmHost ? `VM en ${svc.vmHost}` : 'Servicio del catálogo') : (d.device_type && TYPE_LABEL[d.device_type]) || '';
+      if (d.macs.some(virtualMac) && !kind.startsWith('VM')) kind = kind ? `${kind} · máquina virtual` : 'Máquina virtual';
+      const r: Row = {
+        key: d.device_key, ips: d.ips, macs: d.macs,
+        name: svc?.name ?? d.name ?? '', nameFrom: svc ? 'catálogo' : d.name_from ?? '',
+        port: portLabel(d.port), seen: d.last_seen, winUser: d.win_user ?? '',
+        office: d.hostname ? office.get(d.hostname.toUpperCase()) ?? '' : '',
+        savedNas: d.nas_saved ?? '', nasUsers: d.nas_users, sources: d.sources, flags: [], inNetwork: d.in_network, me: null, kind,
+      };
+      if (r.savedNas && r.nasUsers.length && !r.nasUsers.some(n => n.toLowerCase() === r.savedNas.toLowerCase().split('\\').pop()))
+        r.flags.push(`guarda "${r.savedNas}" pero entra al NAS como ${r.nasUsers.join(', ')}`);
       if (r.nasUsers.length > 1) r.flags.push('varios usuarios del NAS desde este equipo');
-      if (!r.inNetwork && r.nasUsers.length) r.flags.push('no está en la red ahora (IP vista solo en el NAS)');
-      if (r.inNetwork && !reps.some(d => d.ip === r.ip) && (r.nasUsers.length || r.nameFrom === 'NAS')) r.flags.push('PC sin agente');
-    }
-    // ManageEngine: PC Windows = la ve el agente, entra al NAS por SMB o está en Entra ID
-    const agentHosts = new Set(reps.map(d => hostKey(d.hostname)));
-    const entra = new Set(entraHosts);
-    for (const r of byIp.values()) {
-      const k = hostKey(r.name);
-      const isWindows = !r.kind && (r.nameFrom === 'agente' || r.nameFrom === 'NAS' || (!!k && entra.has(k)));
-      if (!isWindows) continue;
-      r.me = agentHosts.has(k) || !!meHosts?.has(k);
-    }
-    const used = new Set([...ipsByNas.keys()]);
+      if (!r.inNetwork && d.sources.includes('nas') && !d.sources.some(x => x === 'agente' || x === 'manageengine' || x === 'entra'))
+        r.flags.push('no está en la red ahora (visto solo en el NAS)');
+      // PC Windows = tiene agente, entra al NAS por SMB, o está en ManageEngine / Entra ID (y no es un servicio del catálogo)
+      const isWindows = !kind && d.sources.some(x => x === 'agente' || x === 'nas' || x === 'entra' || x === 'manageengine');
+      if (isWindows) r.me = d.managengine;
+      if (isWindows && r.inNetwork && !d.sources.includes('agente')) r.flags.push('PC sin agente');
+      return r;
+    });
+    const byNas = new Map<string, number>();
+    for (const r of rows) for (const u of r.nasUsers) byNas.set(u, (byNas.get(u) ?? 0) + 1);
     const access = new Map<string, string[]>();
     for (const s of acl?.shares ?? []) for (const u of s.users ?? []) {
       const list = access.get(u.name) ?? [];
       list.push(`${s.smb_name ?? s.folder_name}${/write/.test(u.access) ? '' : ' (lectura)'}`);
       access.set(u.name, list);
     }
+    const firstIp = (r: Row) => r.ips[0] ? ipNum(r.ips[0]) : Number.MAX_SAFE_INTEGER;
     return {
-      rows: [...byIp.values()].sort((a, b) => ipNum(a.ip) - ipNum(b.ip)),
-      unusedNas: (acl?.users ?? []).filter(u => !used.has(u.name)).map(u => u.name),
-      sharedNas: [...ipsByNas.entries()].filter(([, ips]) => ips.size > 1).map(([u, ips]) => ({ user: u, n: ips.size })),
+      rows: rows.sort((a, b) => Number(b.inNetwork) - Number(a.inNetwork) || firstIp(a) - firstIp(b) || a.name.localeCompare(b.name)),
+      unusedNas: (acl?.users ?? []).filter(u => !byNas.has(u.name)).map(u => u.name),
+      // Compartida = la misma cuenta en varios equipos distintos (ya no por IP: una PC con cable y Wi-Fi es un equipo)
+      sharedNas: [...byNas.entries()].filter(([, n]) => n > 1).map(([user, n]) => ({ user, n })),
       accessByUser: access,
+      // Equipos de Entra ID que no tienen ManageEngine (aunque hoy no estén en la red)
+      entraNoMe: devs.filter(d => d.entra && !d.managengine).map(d => d.name ?? d.device_key).sort(),
     };
-  }, [net, reps, acl, meHosts, entraHosts, svcByIp, svcById, macLabels]);
-  // Equipos de Entra ID que no tienen ManageEngine (aunque hoy no estén en la red)
-  const entraNoMe = useMemo(() => {
-    const agentHosts = new Set(reps.map(d => hostKey(d.hostname)));
-    return [...new Set(entraHosts)].filter(h => h && !agentHosts.has(h) && !meHosts?.has(h)).sort();
-  }, [entraHosts, reps, meHosts]);
+  }, [devs, office, acl, svcByIp, svcById]);
 
-  const filtered = rows.filter(r => !onlyNoMe || r.me === false).filter(r => !q || [r.ip, r.mac, r.name, r.winUser, r.kind, ...r.nasUsers.map(n => n.user)].some(x => x.toLowerCase().includes(q.toLowerCase())));
+  const filtered = rows.filter(r => !onlyNoMe || r.me === false).filter(r => !q || [...r.ips, ...r.macs, r.name, r.winUser, r.kind, ...r.nasUsers].some(x => x.toLowerCase().includes(q.toLowerCase())));
   const aclAge = acl ? daysAgo(acl.at) : null;
 
   return (
@@ -221,14 +161,14 @@ export function NetworkInventoryView() {
         <input value={q} onChange={e => setQ(e.target.value)} placeholder="Buscar IP, equipo, usuario…"
           className="border border-slate-200 rounded-lg px-3 py-1.5 text-sm bg-white w-56" />
         <span className="text-xs text-slate-500">
-          {rows.filter(r => r.inNetwork).length} en la red · {reps.length} con agente
+          {rows.filter(r => r.inNetwork).length} en la red · {rows.filter(r => r.sources.includes('agente')).length} con agente · {rows.length} equipos en total
           {acl ? ` · reporte del NAS del ${new Date(acl.at).toLocaleDateString('es-UY')}` : ' · sin reporte de usuarios del NAS'}
         </span>
         <label className="flex items-center gap-1.5 text-xs text-slate-600">
           <input type="checkbox" checked={onlyNoMe} onChange={e => setOnlyNoMe(e.target.checked)} />
           Solo PCs sin ManageEngine ({rows.filter(r => r.me === false).length})
         </label>
-        {meHosts === null && <span className="text-xs text-slate-400">sin CSV de ManageEngine: cuenta solo las que tienen el device-report</span>}
+        {!hasMe && <span className="text-xs text-slate-400">sin CSV de ManageEngine: cuenta solo las que tienen el device-report</span>}
         {aclAge !== null && aclAge > 7 && <span className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-full px-2 py-0.5">el reporte del NAS tiene {aclAge} días: volver a correrlo</span>}
       </div>
 
@@ -268,12 +208,16 @@ export function NetworkInventoryView() {
             </tr></thead>
             <tbody>
               {filtered.map(r => (
-                <tr key={r.ip} className={`border-t border-slate-50 align-top ${r.inNetwork ? '' : 'opacity-60'}`}>
-                  <td className="px-3 py-2"><p className="font-mono text-slate-700">{r.ip}</p><p className="font-mono text-[11px] text-slate-400">{r.mac}</p></td>
+                <tr key={r.key} className={`border-t border-slate-50 align-top ${r.inNetwork ? '' : 'opacity-60'}`}>
+                  <td className="px-3 py-2">
+                    {r.ips.length ? r.ips.map(ip => <p key={ip} className="font-mono text-slate-700">{ip}</p>) : <p className="text-slate-300">—</p>}
+                    {r.macs.map(m => <p key={m} className="font-mono text-[11px] text-slate-400">{m}</p>)}
+                  </td>
                   <td className="px-3 py-2">
                     <p className="font-medium text-slate-800">{r.name || <span className="text-slate-300">—</span>}</p>
                     {r.kind && <p className="text-[11px] font-medium text-sky-700">{r.kind}</p>}
                     {r.nameFrom && <p className="text-[11px] text-slate-400">según {r.nameFrom}</p>}
+                    <p className="text-[11px] text-slate-400">visto por: {r.sources.map(x => SOURCE_LABEL[x] ?? x).join(' · ')}</p>
                     {r.me === true && <p className="text-[11px] text-emerald-700">✓ ManageEngine</p>}
                     {r.me === false && <p className="text-[11px] text-red-600">✕ sin agente de ManageEngine</p>}
                     {r.flags.map(f => <p key={f} className="text-[11px] text-amber-700">⚠ {f}</p>)}
@@ -283,9 +227,9 @@ export function NetworkInventoryView() {
                   <td className="px-3 py-2 text-slate-600">{r.winUser || <span className="text-slate-300">—</span>}</td>
                   <td className="px-3 py-2 text-slate-600">
                     {r.nasUsers.length ? r.nasUsers.map(n => (
-                      <div key={n.user}>
-                        <span className="font-medium">{n.user}</span>{n.active && <span className="ml-1 text-[10px] text-emerald-700 bg-emerald-50 px-1 rounded">conectado</span>}
-                        {!!accessByUser.get(n.user)?.length && <p className="text-[11px] text-slate-400">{accessByUser.get(n.user)!.join(', ')}</p>}
+                      <div key={n}>
+                        <span className="font-medium">{n}</span>
+                        {!!accessByUser.get(n)?.length && <p className="text-[11px] text-slate-400">{accessByUser.get(n)!.join(', ')}</p>}
                       </div>
                     )) : r.savedNas ? <span className="text-xs text-slate-500">guardado en la PC: {r.savedNas}</span> : <span className="text-slate-300">—</span>}
                   </td>

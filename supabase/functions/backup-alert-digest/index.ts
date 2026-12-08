@@ -3,6 +3,7 @@ import { createClient } from "npm:@supabase/supabase-js@2";
 import { B, EMAIL_FONT, emailHeader, emailPortalPanel, emailMeta } from "../_shared/emailBrand.ts";
 import { clientShareUrl } from "../_shared/shareLink.ts";
 import { REPLY_TO } from "../_shared/replyTo.ts";
+import { callerAuth } from "../_shared/callerAuth.ts";
 
 // Runs daily via pg_cron (or POST with { client_id, preview }).
 // Arma UN mail por cliente con los backups de las últimas 24 h, solo si hubo alguno fallido o
@@ -44,13 +45,10 @@ Deno.serve(async (req: Request) => {
     return new Response(JSON.stringify({ error: "RESEND_API_KEY not configured" }), { status: 500, headers: cors });
   }
 
-  // Vista previa desde la app: solo clientes del usuario logueado
-  let userId: string | null = null;
-  const authHeader = req.headers.get("Authorization");
-  if (previewMode && authHeader?.startsWith("Bearer ")) {
-    const { data: { user } } = await supabase.auth.getUser(authHeader.replace("Bearer ", ""));
-    if (user) userId = user.id;
-  }
+  // Solo el cron (X-Cron-Secret) o una sesión del portal; con sesión, solo los clientes de ese usuario
+  const caller = await callerAuth(supabase, req);
+  if (!caller.ok) return new Response(JSON.stringify({ error: "No autorizado" }), { status: 401, headers: cors });
+  const userId: string | null = caller.userId;
 
   const since24h = new Date(Date.now() - 86400000).toISOString();
 

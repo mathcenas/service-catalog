@@ -64,7 +64,7 @@ Deno.serve(async (req: Request) => {
   }
 
   // equipo → { bloqueadas, permitidas } → app → día → minutos distintos
-  const devs = new Map<string, { device: string; name: string; blocked: Map<string, AppAgg>; allowed: Map<string, AppAgg>; lastReport: string }>();
+  const devs = new Map<string, { device: string; name: string; ips: Set<string>; curIps: Set<string>; curAt: string; blocked: Map<string, AppAgg>; allowed: Map<string, AppAgg>; lastReport: string }>();
   const add = (m: Map<string, AppAgg>, app: string, day: string, mins: string[], at: string) => {
     const a = m.get(app) ?? { app, minutes: new Map(), last: null };
     const set = a.minutes.get(day) ?? new Set<string>();
@@ -84,8 +84,12 @@ Deno.serve(async (req: Request) => {
       if (!dev || isHidden(dev, p?.device_name)) continue;
       // Un equipo por nombre: la misma PC con varias IP (Wi-Fi y cable) se muestra una sola vez
       const key = String(p.device_name || dev).trim().toLowerCase();
-      const d = devs.get(key) ?? { device: dev, name: String(p.device_name ?? ""), blocked: new Map(), allowed: new Map(), lastReport: r.received_at };
+      const d = devs.get(key) ?? { device: dev, name: String(p.device_name ?? ""), ips: new Set<string>(), curIps: new Set<string>(), curAt: "", blocked: new Map(), allowed: new Map(), lastReport: r.received_at };
       d.lastReport = r.received_at;
+      d.ips.add(dev);
+      // IPs del último reporte: lo que el filtro abarca hoy (las de días anteriores pueden ya no estar en la regla)
+      if (d.curAt !== r.received_at) { d.curIps = new Set(); d.curAt = r.received_at; }
+      d.curIps.add(dev);
       if (p.device_name) d.name = String(p.device_name);
       for (const b of Array.isArray(p.blocked) ? p.blocked : []) if (b?.app) add(d.blocked, String(b.app), day, (b.minutes ?? []).map(String), r.received_at);
       for (const b of Array.isArray(p.allowed) ? p.allowed : []) if (b?.app) add(d.allowed, String(b.app), day, (b.minutes ?? []).map(String), r.received_at);
@@ -98,9 +102,6 @@ Deno.serve(async (req: Request) => {
     return { app: a.app, today: todayMins.length, week: per.reduce((n, x) => n + x.n, 0), last: a.last, days: per,
       first_today: todayMins[0] ?? null, last_today: todayMins.at(-1) ?? null, active_days: per.filter(x => x.n > 0).length };
   }).filter(a => a.week > 0).sort((x, y) => y.week - x.week);
-  const devices = [...devs.values()].map(d => ({
-    device: d.device, name: d.name, last_report: d.lastReport, blocked: summarize(d.blocked), allowed: summarize(d.allowed),
-  }));
 
   // Reglas de bloqueo activas (mk-network): para nombrar lo bloqueado aunque todavía no haya datos de apps
   const { data: net } = await supabase.from("service_heartbeats")
@@ -119,7 +120,7 @@ Deno.serve(async (req: Request) => {
   // Equipos del cliente: reporte del agente (device_reports) y, para los que no reportan, el último CSV de
   // ManageEngine importado en el inventario. Solo nombre, usuario de Windows, Office/licencia y última vez visto.
   const { data: dr } = await supabase.from("device_reports")
-    .select("hostname, local_user, m365_user, office, office_license, has_copilot, reported_at, hardware")
+    .select("hostname, local_user, m365_user, office, office_license, office_accounts, has_copilot, reported_at, hardware")
     .eq("client_id", tk.client_id).order("hostname");
   const { data: me } = await supabase.from("inventory_imports")
     .select("data").eq("client_id", tk.client_id).eq("type", "managengine").order("imported_at", { ascending: false }).limit(1);
@@ -163,6 +164,54 @@ Deno.serve(async (req: Request) => {
     };
   });
 
+  // Qué PC es cada equipo del router: la ficha única de equipos (client_devices) ya cruzó MAC, nombre e IP de
+  // todas las fuentes. Así "PC Canada" muestra a qué equipo corresponde.
+  const { data: cd } = await supabase.rpc("client_devices", { p_client: tk.client_id });
+  const ipToPc = new Map<string, string>();
+  for (const d of (cd ?? []) as { device_key: string; name: string | null; hostname: string | null; ips: string[]; in_network: boolean }[]) {
+    const nm = d.hostname ?? (d.device_key.startsWith("pc:") ? d.name : null);
+    if (!nm || isHidden(nm)) continue;
+    for (const ip of d.ips ?? []) if (d.in_network || !ipToPc.has(ip)) ipToPc.set(ip, key(nm));
+  }
+  const devices = [...devs.values()].map(d => {
+    const pcsOf = [...new Set([...d.curIps].map(ip => ipToPc.get(ip)).filter(Boolean))] as string[];
+    return { device: d.device, name: d.name, pcs: pcsOf, ips: [...d.curIps].sort(), last_report: d.lastReport,
+      blocked: summarize(d.blocked), allowed: summarize(d.allowed) };
+  });
+
+  // Cuentas con sesión en Office (device-report 2.1.7; antes, solo la de la licencia). Por cuenta de empresa:
+  // en cuántos equipos está (M365 de empresa permite hasta 5 por usuario) y a qué licencia corresponde.
+  // Se marcan las personales en PCs de la empresa y las de un tenant que no es de ninguna licencia del cliente.
+  const m365 = ((lics ?? []) as any[]).filter(l => l.usage_kind === "m365");
+  const licOfTenant = (t: string | null, email: string) => m365.find(l => l.usage_match && (
+    String(l.usage_match).toLowerCase() === String(t ?? "").toLowerCase() || email.endsWith("@" + String(l.usage_match).toLowerCase())))?.software_name ?? null;
+  const byAccount = new Map<string, { email: string; license: string | null; devices: Set<string> }>();
+  for (const r of (dr ?? []) as any[]) {
+    if (isHidden(r.hostname)) continue;
+    const k = key(r.hostname);
+    const pc = pcs.get(k);
+    if (!pc) continue;
+    let accs: { email: string; tenant_id: string | null; kind: string }[] = Array.isArray(r.office_accounts) ? r.office_accounts : [];
+    // Scripts < 2.1.7: solo la cuenta de la licencia, a veces sin tenant (se toma la licencia que ya le asignó license_usage)
+    if (!accs.length && r.office_license?.account)
+      accs = [{ email: String(r.office_license.account).toLowerCase(), tenant_id: r.office_license.tenant_id ?? null,
+        kind: r.office_license.kind === "personal" ? "personal" : "empresa" }];
+    const pcM365 = m365.find(l => ((pc.licenses as string[]) ?? []).includes(l.software_name))?.software_name ?? null;
+    pc.accounts = accs.map(a => {
+      const license = a.kind === "empresa" ? (licOfTenant(a.tenant_id, a.email) ?? (a.tenant_id ? null : pcM365)) : null;
+      if (a.kind === "empresa") {
+        const g = byAccount.get(a.email) ?? { email: a.email, license, devices: new Set<string>() };
+        g.devices.add(k);
+        g.license = g.license ?? license;
+        byAccount.set(a.email, g);
+      }
+      // "Otra empresa": cuenta de empresa con un tenant conocido que no es de ninguna licencia del cliente
+      return { email: a.email, kind: a.kind, foreign: a.kind === "empresa" && !!a.tenant_id && m365.length > 0 && !license };
+    });
+  }
+  const cuentas = [...byAccount.values()].map(g => ({ email: g.email, license: g.license, devices: g.devices.size, max_devices: 5, equipos: [...g.devices].sort() }))
+    .sort((a, b) => b.devices - a.devices || a.email.localeCompare(b.email));
+
   const equipos = [...pcs.values()].sort((a, b) => String(a.name).localeCompare(String(b.name)));
-  return json({ client, label: tk.label, share_path, days, devices, beats, equipos, licencias });
+  return json({ client, label: tk.label, share_path, days, devices, beats, equipos, licencias, cuentas });
 });

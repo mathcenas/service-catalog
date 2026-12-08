@@ -98,6 +98,15 @@ Deno.serve(async (req: Request) => {
       tenant_id: str(lic.tenant_id, 40),  // tenant de M365 de la licencia elegida (vacío = cuenta personal)
     } : null;
 
+    // 2.1.7: todas las cuentas con sesión en Office (empresa o personal)
+    const office_accounts = Array.isArray(body?.office_accounts)
+      ? body.office_accounts.slice(0, 20).map((a: any) => ({
+          email: str(a?.email, 200)?.toLowerCase() ?? null,
+          tenant_id: str(a?.tenant_id, 40)?.toLowerCase() ?? null,
+          kind: a?.kind === "personal" ? "personal" : "empresa",
+        })).filter((a: any) => a.email)
+      : null;
+
     const hw = body?.hardware && typeof body.hardware === "object" ? body.hardware : {};
     const hardware = {
       manufacturer: str(hw.manufacturer, 100),
@@ -109,6 +118,10 @@ Deno.serve(async (req: Request) => {
       os_build: str(hw.os_build, 50),
       last_boot: str(hw.last_boot, 40),
       antivirus: str(hw.antivirus, 200),
+      // 2.1.6: placas conectadas (cable/Wi-Fi) con IP y MAC, para cruzar con el router
+      nics: Array.isArray(hw.nics) ? hw.nics.slice(0, 8).map((n: any) => ({
+        ip: str(n?.ip, 45), mac: str(n?.mac, 17)?.toUpperCase() ?? null, kind: n?.kind === "wifi" ? "wifi" : "cable",
+      })).filter((n: any) => n.mac) : undefined,
     };
 
     const { error: upErr } = await admin
@@ -126,6 +139,7 @@ Deno.serve(async (req: Request) => {
         office: str(body?.office, 100),
         has_copilot: body?.has_copilot === true,
         ...(office_license ? { office_license } : {}),
+        ...(office_accounts ? { office_accounts } : {}),
         hardware,
         script_version: str(body?.script_version, 20),
         reported_at: new Date().toISOString(),
