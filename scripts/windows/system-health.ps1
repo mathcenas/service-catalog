@@ -11,7 +11,7 @@
 . "$PSScriptRoot\config.ps1"
 [System.Net.WebRequest]::DefaultWebProxy = New-Object System.Net.WebProxy
 
-$SCRIPT_VERSION = "1.17.0"
+$SCRIPT_VERSION = "1.18.0"
 
 try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}
 $OutputEncoding = [System.Text.Encoding]::UTF8
@@ -420,6 +420,69 @@ if ($CHECK_HYPERV_CHECKPOINTS -and (Get-Command Get-VMSnapshot -ErrorAction Sile
 }
 
 
+# ---------- Máquinas virtuales: ¿están prendidas? (1.18.0) ----------
+# Hyper-V (Get-VM) y VMware Workstation (procesos vmware-vmx.exe + las .vmx conocidas). Si una VM que estuvo
+# prendida en los últimos 7 días ahora está apagada (ej. el equipo se reinició por Windows Update y la VM no
+# arranca sola) → falla. En Hyper-V además avisa si una VM prendida no está configurada para arrancar sola.
+# Recuerda qué VMs vio prendidas en logs\vms-seen.json. $CHECK_VMS = $false en config.ps1 para no revisar.
+$CHECK_VMS = if (Get-Variable 'CHECK_VMS' -ErrorAction SilentlyContinue) { $CHECK_VMS } else { $true }
+$vmList = @()
+$vmIssues = @()
+if ($CHECK_VMS) {
+    $vmSeenFile = Join-Path $LogDir 'vms-seen.json'
+    $vmSeen = @{}
+    try { if (Test-Path $vmSeenFile) { (Get-Content $vmSeenFile -Raw | ConvertFrom-Json).PSObject.Properties | ForEach-Object { $vmSeen[$_.Name] = [datetime]$_.Value } } } catch {}
+    # Hyper-V
+    if (Get-Command Get-VM -ErrorAction SilentlyContinue) {
+        try {
+            foreach ($vm in @(Get-VM -ErrorAction Stop)) {
+                $vmList += [ordered]@{ name = $vm.Name; hypervisor = 'hyperv'; running = ("$($vm.State)" -eq 'Running'); state = "$($vm.State)"; autostart = "$($vm.AutomaticStartAction)" }
+            }
+        } catch { Write-Log "⚠️ Hyper-V (VMs): $($_.Exception.Message)" }
+    }
+    # VMware Workstation: las que corren (proceso vmware-vmx.exe con la ruta de la .vmx) y las conocidas
+    # (inventario de cada usuario y $VM_ROOT_DIR de config.ps1, la misma que usa Backup-WorkstationVMs.ps1)
+    try {
+        $runningVmx = @(Get-CimInstance Win32_Process -Filter "Name='vmware-vmx.exe'" -ErrorAction SilentlyContinue |
+            ForEach-Object { if ("$($_.CommandLine)" -match '"?([A-Za-z]:\\[^"]+?\.vmx)"?\s*$') { $Matches[1].ToLower() } })
+        $knownVmx = @()
+        foreach ($inv in @(Get-ChildItem 'C:\Users\*\AppData\Roaming\VMware\inventory.vmls' -ErrorAction SilentlyContinue)) {
+            $knownVmx += @(Select-String -Path $inv.FullName -Pattern '^vmlist\d+\.config\s*=\s*"(.+\.vmx)"' -ErrorAction SilentlyContinue | ForEach-Object { $_.Matches[0].Groups[1].Value })
+        }
+        $vmRoot = if (Get-Variable 'VM_ROOT_DIR' -ErrorAction SilentlyContinue) { $VM_ROOT_DIR } else { '' }
+        if ($vmRoot -and (Test-Path $vmRoot)) { $knownVmx += @(Get-ChildItem $vmRoot -Filter *.vmx -Recurse -Depth 1 -ErrorAction SilentlyContinue | ForEach-Object FullName) }
+        foreach ($vmx in @(($knownVmx + $runningVmx) | Where-Object { $_ -and (Test-Path $_) } | ForEach-Object { $_.ToLower() } | Sort-Object -Unique)) {
+            $vmName = [IO.Path]::GetFileNameWithoutExtension($vmx)
+            $dn = Select-String -Path $vmx -Pattern '^displayName\s*=\s*"(.+)"' -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($dn) { $vmName = $dn.Matches[0].Groups[1].Value }
+            $vmList += [ordered]@{ name = $vmName; hypervisor = 'vmware'; running = ($runningVmx -contains $vmx); state = $(if ($runningVmx -contains $vmx) { 'Running' } else { 'Off' }); autostart = $null; path = $vmx }
+        }
+    } catch { Write-Log "⚠️ VMware (VMs): $($_.Exception.Message)" }
+
+    $now = Get-Date
+    # Recién prendido: se le dan 15 min a las VMs para arrancar solas antes de avisar
+    $vmBoot = (Get-CimInstance Win32_OperatingSystem -ErrorAction SilentlyContinue).LastBootUpTime
+    $vmGrace = $vmBoot -and ($now - $vmBoot).TotalMinutes -lt 15
+    foreach ($v in $vmList) {
+        $key = "$($v.hypervisor)|$($v.name)"
+        if ($v.running) {
+            $vmSeen[$key] = $now
+            if ($v.hypervisor -eq 'hyperv' -and $v.autostart -eq 'Nothing') {
+                $vmIssues += "VM $($v.name): no arranca sola si el equipo se reinicia"
+                if ($hwStatus -eq 'success') { $hwStatus = 'warning' }
+            }
+        } elseif (-not $vmGrace -and $vmSeen.ContainsKey($key) -and $vmSeen[$key] -gt $now.AddDays(-7)) {
+            $v.last_running = $vmSeen[$key].ToUniversalTime().ToString("yyyy-MM-dd'T'HH:mm:ss'Z'")
+            $vmIssues += "VM $($v.name) apagada (estaba prendida el $($vmSeen[$key].ToString('dd/MM HH:mm')))"
+            $hwStatus = 'failed'
+        }
+    }
+    foreach ($k in @($vmSeen.Keys)) { if ($vmSeen[$k] -lt $now.AddDays(-30)) { $vmSeen.Remove($k) } }
+    try { $vmSeen.GetEnumerator() | ForEach-Object -Begin { $o = [ordered]@{} } -Process { $o[$_.Key] = $_.Value.ToString('o') } -End { $o } | ConvertTo-Json | Set-Content $vmSeenFile -Encoding UTF8 } catch {}
+    foreach ($i in $vmIssues) { Write-Log "⚠️ $i" }
+}
+
+
 # ---------- Actualizaciones del SO (solo lectura, no instala nada) ----------
 # La consulta a Windows Update es lenta: se hace 1 vez por día y el resultado queda en cache.
 function ConvertTo-UtcDate($v) {
@@ -572,6 +635,7 @@ foreach ($r in $raidList) {
 $issueList += $diskEventIssues
 $issueList += $diskInitIssues
 $issueList += $hvIssues
+$issueList += $vmIssues
 # ---------- Tailscale: sesión y vencimiento de claves ----------
 # Avisa si la sesión de este equipo venció o si la clave de este equipo o de otro del túnel
 # vence en 7 días o menos (o ya venció). $TAILSCALE_IGNORE (config.ps1): nombres a ignorar,
@@ -709,6 +773,7 @@ $hwData = @{
         disk_raid      = $raidList
         disk_events    = $diskEvents
         hyperv_checkpoints = $hvCheckpoints
+        vms            = $vmList
         public_ip      = $publicIp
         local_ip       = $localIp
         local_ips      = $localIps
