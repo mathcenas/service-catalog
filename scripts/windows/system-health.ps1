@@ -11,7 +11,7 @@
 . "$PSScriptRoot\config.ps1"
 [System.Net.WebRequest]::DefaultWebProxy = New-Object System.Net.WebProxy
 
-$SCRIPT_VERSION = "1.17.0"
+$SCRIPT_VERSION = "1.18.0"
 
 try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}
 $OutputEncoding = [System.Text.Encoding]::UTF8
@@ -420,6 +420,100 @@ if ($CHECK_HYPERV_CHECKPOINTS -and (Get-Command Get-VMSnapshot -ErrorAction Sile
 }
 
 
+# ---------- Máquinas virtuales: ¿están prendidas? (1.18.0) ----------
+# Hyper-V (Get-VM) y VMware Workstation (procesos vmware-vmx.exe + las .vmx conocidas). Si una VM que estuvo
+# prendida en los últimos 7 días ahora está apagada (ej. el equipo se reinició por Windows Update y la VM no
+# arranca sola) → falla. Además avisa si una VM prendida no arranca sola: en Hyper-V por AutomaticStartAction;
+# en VMware si no es una VM compartida con auto-arranque ni la arranca una tarea programada con vmrun.
+# Recuerda qué VMs vio prendidas en logs\vms-seen.json. $CHECK_VMS = $false en config.ps1 para no revisar.
+$CHECK_VMS = if (Get-Variable 'CHECK_VMS' -ErrorAction SilentlyContinue) { $CHECK_VMS } else { $true }
+$vmList = @()
+$vmIssues = @()
+if ($CHECK_VMS) {
+    $vmSeenFile = Join-Path $LogDir 'vms-seen.json'
+    $vmSeen = @{}
+    try { if (Test-Path $vmSeenFile) { (Get-Content $vmSeenFile -Raw | ConvertFrom-Json).PSObject.Properties | ForEach-Object { $vmSeen[$_.Name] = [datetime]$_.Value } } } catch {}
+    # Hyper-V
+    if (Get-Command Get-VM -ErrorAction SilentlyContinue) {
+        try {
+            foreach ($vm in @(Get-VM -ErrorAction Stop)) {
+                $vmList += [ordered]@{ name = $vm.Name; hypervisor = 'hyperv'; running = ("$($vm.State)" -eq 'Running'); state = "$($vm.State)"; autostart = "$($vm.AutomaticStartAction)" }
+            }
+        } catch { Write-Log "⚠️ Hyper-V (VMs): $($_.Exception.Message)" }
+    }
+    # VMware Workstation: las que corren (proceso vmware-vmx.exe con la ruta de la .vmx) y las conocidas
+    # (inventario de cada usuario y $VM_ROOT_DIR de config.ps1, la misma que usa Backup-WorkstationVMs.ps1)
+    try {
+        $runningVmx = @(Get-CimInstance Win32_Process -Filter "Name='vmware-vmx.exe'" -ErrorAction SilentlyContinue |
+            ForEach-Object { if ("$($_.CommandLine)" -match '"?([A-Za-z]:\\[^"]+?\.vmx)"?\s*$') { $Matches[1].ToLower() } })
+        $knownVmx = @()
+        foreach ($inv in @(Get-ChildItem 'C:\Users\*\AppData\Roaming\VMware\inventory.vmls' -ErrorAction SilentlyContinue)) {
+            $knownVmx += @(Select-String -Path $inv.FullName -Pattern '^vmlist\d+\.config\s*=\s*"(.+\.vmx)"' -ErrorAction SilentlyContinue | ForEach-Object { $_.Matches[0].Groups[1].Value })
+        }
+        $vmRoot = if (Get-Variable 'VM_ROOT_DIR' -ErrorAction SilentlyContinue) { $VM_ROOT_DIR } else { '' }
+        if ($vmRoot -and (Test-Path $vmRoot)) { $knownVmx += @(Get-ChildItem $vmRoot -Filter *.vmx -Recurse -Depth 1 -ErrorAction SilentlyContinue | ForEach-Object FullName) }
+        # ¿Arranca sola? Dos formas en Workstation:
+        #  - "VM compartida" (Shared VMs, servicio VMware Workstation Server/hostd) con auto-arranque:
+        #    C:\ProgramData\VMware\hostd\vmInventory.xml (objID → .vmx) y vmAutoStart.xml (objID → startAction)
+        #  - una tarea programada que corre "vmrun start <.vmx>" al iniciar el equipo
+        $sharedAuto = @{}
+        $hostd = Join-Path $env:ProgramData 'VMware\hostd'
+        $hostdSvc = Get-Service -Name 'VMwareHostd' -ErrorAction SilentlyContinue
+        if ((Test-Path "$hostd\vmInventory.xml") -and (Test-Path "$hostd\vmAutoStart.xml")) {
+            $invXml = Get-Content "$hostd\vmInventory.xml" -Raw -ErrorAction SilentlyContinue
+            $autoXml = Get-Content "$hostd\vmAutoStart.xml" -Raw -ErrorAction SilentlyContinue
+            foreach ($m in [regex]::Matches("$invXml", '(?s)<ConfigEntry[^>]*>.*?<objID>\s*(\d+)\s*</objID>.*?<vmxCfgPath>\s*(.+?)\s*</vmxCfgPath>.*?</ConfigEntry>')) {
+                $objId = $m.Groups[1].Value; $path = $m.Groups[2].Value.ToLower()
+                $act = [regex]::Match("$autoXml", "(?s)<key>\s*(?:vim\.VirtualMachine:)?$objId\s*</key>.*?<startAction>\s*(\w+)\s*</startAction>")
+                $on = $act.Success -and $act.Groups[1].Value -match '(?i)power(ed)?on'
+                # Sin el servicio en automático, el auto-arranque de las compartidas no corre
+                $sharedAuto[$path] = $on -and $hostdSvc -and "$($hostdSvc.StartType)" -eq 'Automatic'
+            }
+        }
+        $taskVmx = @()
+        try {
+            foreach ($t in @(Get-ScheduledTask -ErrorAction SilentlyContinue | Where-Object { $_.State -ne 'Disabled' })) {
+                foreach ($act in @($t.Actions)) {
+                    $line = "$($act.Execute) $($act.Arguments)"
+                    if ($line -match '(?i)vmrun' -and $line -match '(?i)\bstart\b') {
+                        foreach ($mm in [regex]::Matches($line, '(?i)[A-Za-z]:\\[^"]+?\.vmx')) { $taskVmx += $mm.Value.ToLower() }
+                    }
+                }
+            }
+        } catch {}
+        foreach ($vmx in @(($knownVmx + $runningVmx + @($sharedAuto.Keys)) | Where-Object { $_ -and (Test-Path $_) } | ForEach-Object { $_.ToLower() } | Sort-Object -Unique)) {
+            $vmName = [IO.Path]::GetFileNameWithoutExtension($vmx)
+            $dn = Select-String -Path $vmx -Pattern '^displayName\s*=\s*"(.+)"' -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($dn) { $vmName = $dn.Matches[0].Groups[1].Value }
+            $auto = if ($sharedAuto[$vmx]) { 'shared' } elseif ($taskVmx -contains $vmx) { 'task' } else { 'none' }
+            $vmList += [ordered]@{ name = $vmName; hypervisor = 'vmware'; running = ($runningVmx -contains $vmx); state = $(if ($runningVmx -contains $vmx) { 'Running' } else { 'Off' }); autostart = $auto; shared = $sharedAuto.ContainsKey($vmx); path = $vmx }
+        }
+    } catch { Write-Log "⚠️ VMware (VMs): $($_.Exception.Message)" }
+
+    $now = Get-Date
+    # Recién prendido: se le dan 15 min a las VMs para arrancar solas antes de avisar
+    $vmBoot = (Get-CimInstance Win32_OperatingSystem -ErrorAction SilentlyContinue).LastBootUpTime
+    $vmGrace = $vmBoot -and ($now - $vmBoot).TotalMinutes -lt 15
+    foreach ($v in $vmList) {
+        $key = "$($v.hypervisor)|$($v.name)"
+        if ($v.running) {
+            $vmSeen[$key] = $now
+            if (($v.hypervisor -eq 'hyperv' -and $v.autostart -eq 'Nothing') -or ($v.hypervisor -eq 'vmware' -and $v.autostart -eq 'none')) {
+                $vmIssues += "VM $($v.name): no arranca sola si el equipo se reinicia"
+                if ($hwStatus -eq 'success') { $hwStatus = 'warning' }
+            }
+        } elseif (-not $vmGrace -and $vmSeen.ContainsKey($key) -and $vmSeen[$key] -gt $now.AddDays(-7)) {
+            $v.last_running = $vmSeen[$key].ToUniversalTime().ToString("yyyy-MM-dd'T'HH:mm:ss'Z'")
+            $vmIssues += "VM $($v.name) apagada (estaba prendida el $($vmSeen[$key].ToString('dd/MM HH:mm')))"
+            $hwStatus = 'failed'
+        }
+    }
+    foreach ($k in @($vmSeen.Keys)) { if ($vmSeen[$k] -lt $now.AddDays(-30)) { $vmSeen.Remove($k) } }
+    try { $vmSeen.GetEnumerator() | ForEach-Object -Begin { $o = [ordered]@{} } -Process { $o[$_.Key] = $_.Value.ToString('o') } -End { $o } | ConvertTo-Json | Set-Content $vmSeenFile -Encoding UTF8 } catch {}
+    foreach ($i in $vmIssues) { Write-Log "⚠️ $i" }
+}
+
+
 # ---------- Actualizaciones del SO (solo lectura, no instala nada) ----------
 # La consulta a Windows Update es lenta: se hace 1 vez por día y el resultado queda en cache.
 function ConvertTo-UtcDate($v) {
@@ -552,6 +646,22 @@ try {
     }
 } catch {}   # sin eventos en el período, Get-WinEvent tira error: queda la lista vacía
 
+# 1.18.0: reinicio en las últimas 24 h → aviso con la causa (un corte inesperado es falla).
+# Con eso se ve en el portal un reinicio de Windows Update a mitad de semana aunque todo haya vuelto bien.
+$rebootIssues = @()
+$lastBoot = $powerEvents | Where-Object { $_.kind -eq 'boot' } | Sort-Object { $_.at } -Descending | Select-Object -First 1
+if ($lastBoot -and ([datetime]::Parse($lastBoot.at).ToUniversalTime() -gt (Get-Date).ToUniversalTime().AddHours(-24))) {
+    $bootAt = [datetime]::Parse($lastBoot.at).ToLocalTime()
+    $before = @($powerEvents | Where-Object { $_.at -le $lastBoot.at -and $_.at -ge ([datetime]::Parse($lastBoot.at).ToUniversalTime().AddMinutes(-30).ToString("yyyy-MM-dd'T'HH:mm:ss'Z'")) })
+    $req = $before | Where-Object { $_.kind -eq 'requested' } | Select-Object -First 1
+    $why = if ($before | Where-Object { $_.kind -in 'unexpected', 'unexpected_prev' }) { 'se apagó de golpe (corte de luz o cuelgue)' }
+           elseif ($req -and "$($req.detail)" -match '(?i)svchost|TrustedInstaller|MoUsoCoreWorker|wuauclt|usoclient') { 'reinicio por Windows Update' }
+           elseif ($req) { "reinicio pedido ($(("$($req.detail)" -split ' · ')[1]))" }
+           else { 'reinicio' }
+    $rebootIssues += "Se reinició el $($bootAt.ToString('dd/MM HH:mm')): $why"
+    if ($why -like 'se apagó*') { $hwStatus = 'failed' } elseif ($hwStatus -eq 'success') { $hwStatus = 'warning' }
+}
+
 $issueList = @()
 if     ($cpuUsage   -gt 80) { $issueList += "CPU alta ($cpuUsage%)" }
 if     ($ramUsePct  -gt 80) { $issueList += "RAM alta ($ramUsePct%)" }
@@ -572,6 +682,8 @@ foreach ($r in $raidList) {
 $issueList += $diskEventIssues
 $issueList += $diskInitIssues
 $issueList += $hvIssues
+$issueList += $vmIssues
+$issueList += $rebootIssues
 # ---------- Tailscale: sesión y vencimiento de claves ----------
 # Avisa si la sesión de este equipo venció o si la clave de este equipo o de otro del túnel
 # vence en 7 días o menos (o ya venció). $TAILSCALE_IGNORE (config.ps1): nombres a ignorar,
@@ -709,6 +821,7 @@ $hwData = @{
         disk_raid      = $raidList
         disk_events    = $diskEvents
         hyperv_checkpoints = $hvCheckpoints
+        vms            = $vmList
         public_ip      = $publicIp
         local_ip       = $localIp
         local_ips      = $localIps

@@ -342,7 +342,7 @@ async function loadImports(): Promise<ImportedFile[]> {
     const { error } = await supabase.from('inventory_imports').upsert(local.filter(f => f.clientId).map(toRow), { onConflict: 'id' });
     if (!error) { try { localStorage.removeItem(STORAGE_KEY); } catch { /* */ } }
   }
-  const { data } = await supabase.from('inventory_imports').select('id, client_id, type, filename, imported_at, data').order('imported_at', { ascending: false });
+  const { data } = await supabase.from('inventory_imports').select('id, client_id, type, filename, imported_at, data').in('type', ['managengine', 'entra', 'device_report']).order('imported_at', { ascending: false });
   return ((data ?? []) as ImportRow[]).map(fromRow);
 }
 

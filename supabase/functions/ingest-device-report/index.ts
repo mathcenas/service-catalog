@@ -107,6 +107,17 @@ Deno.serve(async (req: Request) => {
         })).filter((a: any) => a.email)
       : null;
 
+    // La cuenta de una licencia de empresa tiene que ser del mismo tenant. Los scripts viejos (y el 2.1.8 si no la
+    // encuentra) mandan la cuenta principal del perfil, que puede ser personal (ej. una cuenta Microsoft creada con
+    // un mail de Google Workspace): esa no se atribuye a la licencia de la empresa.
+    if (office_license?.tenant_id && office_accounts) {
+      const t = office_license.tenant_id.toLowerCase();
+      const same = office_accounts.find((a: any) => a.tenant_id === t);
+      const acc = office_license.account?.toLowerCase() ?? null;
+      office_license.account = same?.email
+        ?? (acc && office_accounts.some((a: any) => a.email === acc && (a.kind === "personal" || (a.tenant_id && a.tenant_id !== t))) ? null : office_license.account);
+    }
+
     const hw = body?.hardware && typeof body.hardware === "object" ? body.hardware : {};
     const hardware = {
       manufacturer: str(hw.manufacturer, 100),
