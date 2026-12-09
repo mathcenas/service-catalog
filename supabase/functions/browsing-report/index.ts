@@ -138,7 +138,10 @@ Deno.serve(async (req: Request) => {
       state: lic.state ?? null, deprovisioned: /deprovision/i.test(String(lic.state ?? "")),
       script: r.script_version ?? null,
       hw: { maker: r.hardware?.manufacturer ?? null, model: r.hardware?.model ?? null, os_build: r.hardware?.os_build ?? null,
-        ram_gb: r.hardware?.ram_gb ?? null, ips: (Array.isArray(r.hardware?.nics) ? r.hardware.nics : []).map((n: any) => n?.ip).filter(Boolean) },
+        ram_gb: r.hardware?.ram_gb ?? null, ips: (Array.isArray(r.hardware?.nics) ? r.hardware.nics : []).map((n: any) => n?.ip).filter(Boolean),
+        // Para el semáforo (src/lib/deviceHealth.ts): todo lo reporta el propio equipo
+        last_boot: r.hardware?.last_boot ?? null, disk_free_gb: r.hardware?.disk_free_gb ?? null, disk_total_gb: r.hardware?.disk_total_gb ?? null,
+        antivirus: r.hardware?.antivirus ?? null },
       // Antivirus instalado además del Defender que trae Windows
       antivirus: String(r.hardware?.antivirus ?? "").split(/,\s*/).filter((a: string) => a && !/windows defender/i.test(a)).join(", ") || null,
     });
@@ -173,13 +176,6 @@ Deno.serve(async (req: Request) => {
   // todas las fuentes. Así "PC Canada" muestra a qué equipo corresponde.
   const { data: cd } = await supabase.rpc("client_devices", { p_client: tk.client_id });
   const ipToPc = new Map<string, string>();
-  // Equipos vistos en la oficina sin el agente: por el NAS (quién entra a las carpetas) o el router
-  const seenAt = new Map<string, string[]>();
-  for (const d of (cd ?? []) as { device_key: string; name: string | null; sources?: string[] }[]) {
-    const nm = d.device_key.startsWith("pc:") ? key(d.device_key.slice(3)) : null;
-    const at = (d.sources ?? []).filter(x => x === "nas" || x === "router");
-    if (nm && at.length) seenAt.set(nm.slice(0, 15), at);
-  }
   for (const d of (cd ?? []) as { device_key: string; name: string | null; hostname: string | null; ips: string[]; in_network: boolean }[]) {
     const nm = d.hostname ?? (d.device_key.startsWith("pc:") ? d.name : null);
     if (!nm || isHidden(nm)) continue;
@@ -226,24 +222,8 @@ Deno.serve(async (req: Request) => {
 
   const equipos = [...pcs.values()].sort((a, b) => String(a.name).localeCompare(String(b.name)));
 
-  // Entra: el último listado de cada tenant. Los equipos activos que no vemos por ningún lado (ni agente ni
-  // inventario) se devuelven aparte: pueden ser PCs en casa usando la licencia, o equipos viejos a dar de baja.
-  const { data: ent } = await supabase.from("inventory_imports").select("data, imported_at")
-    .eq("client_id", tk.client_id).eq("type", "entra").order("imported_at", { ascending: false });
-  const seenTenant = new Set<string>();
-  const known = new Set([...pcs.keys()].map(k => k.slice(0, 15)));
-  const entra_sin_ver: Record<string, unknown>[] = [];
-  for (const imp of (ent ?? []) as any[]) {
-    const t = String(imp.data?.tenant ?? "");
-    if (seenTenant.has(t)) continue;
-    seenTenant.add(t);
-    for (const d of (imp.data?.entraDevices ?? []) as any[]) {
-      const nm = key(String(d.deviceName ?? ""));
-      if (!nm || known.has(nm.slice(0, 15)) || isHidden(nm) || /inactivo/i.test(String(d.status ?? ""))) continue;
-      entra_sin_ver.push({ name: nm, tenant: t.split(".")[0] || null, last_sign_in: d.lastSignIn ?? null,
-        os: d.osVersion ?? null, join: d.trustType ?? null, imported_at: imp.imported_at, seen: seenAt.get(nm.slice(0, 15)) ?? [] });
-    }
-  }
+  // Al cliente solo se le muestra lo confirmado: lo que reporta cada equipo y lo que informa Microsoft. Los cruces
+  // (Entra, NAS, router: "en la oficina sin agente") quedan en la vista interna (Red → Equipos).
   // Activaciones de Office según Microsoft (Office365ActivationsUserDetail): por tenant, cuántas instalaciones
   // activadas tiene cada usuario. El límite es 5 por plataforma; Microsoft no dice en qué equipos.
   const { data: act } = await supabase.from("inventory_imports").select("data, imported_at")
@@ -260,5 +240,5 @@ Deno.serve(async (req: Request) => {
         windows: Number(r.windows ?? 0), mac: Number(r.mac ?? 0), mobile: Number(r.mobile ?? 0), limit: Number(r.limit ?? 5),
         last_activated: r.last_activated ?? null, report_date: imp.data?.report_date ?? null });
   }
-  return json({ client, label: tk.label, share_path, days, devices, beats, equipos, licencias, cuentas, entra_sin_ver, activaciones });
+  return json({ client, label: tk.label, share_path, days, devices, beats, equipos, licencias, cuentas, activaciones });
 });

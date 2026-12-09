@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { ChevronRight, ClipboardCopy, Download, Search, X } from 'lucide-react';
+import { deviceHealth, type Level } from '../../lib/deviceHealth';
 
 // Pestaña "Equipos y licencias" de /filtros/<token>: los equipos del cliente con su Office, la licencia que usa
 // cada uno y las cuentas con sesión. Cruza el agente (device-report), el inventario de ManageEngine, Entra y el
@@ -11,11 +12,11 @@ export type Equipo = {
   copilot: boolean; last: string | null; source: 'agente' | 'inventario'; account?: string | null; licenses?: string[];
   antivirus?: string | null; accounts?: { email: string; kind: string; foreign?: boolean }[];
   state?: string | null; deprovisioned?: boolean; script?: string | null;
-  hw?: { maker: string | null; model: string | null; os_build: string | null; ram_gb: number | null; ips: string[] };
+  hw?: { maker: string | null; model: string | null; os_build: string | null; ram_gb: number | null; ips: string[];
+    last_boot?: string | null; disk_free_gb?: number | null; disk_total_gb?: number | null; antivirus?: string | null };
 };
 export type Cuenta = { email: string; license: string | null; devices: number; max_devices: number; equipos: string[] };
 export type Licencia = { name: string; quantity: number; unit: string; kind: string; in_use: number; devices?: number; max_devices?: number | null };
-export type EntraSinVer = { name: string; tenant: string | null; last_sign_in: string | null; os: string | null; join: string | null; seen?: string[] };
 export type Activacion = { tenant: string; license: string | null; user: string | null; windows: number; mac: number; mobile: number; limit: number; last_activated: string | null; report_date: string | null };
 
 // ── Clasificación ──────────────────────────────────────────────────────────────────────────────────────────
@@ -45,14 +46,20 @@ const officeShort = (e: Equipo) => {
   return o.replace(/\s*\(.*?\)\s*/g, ' ').trim();
 };
 
-/** Motivos para revisar un equipo, en palabras del cliente */
-function reasons(e: Equipo, hasLic: boolean): string[] {
-  const r: string[] = [];
+/** Semáforo del equipo con lo que reporta su agente (solo los que tienen device-report) */
+const healthOf = (e: Equipo) => e.source !== 'agente' ? null : deviceHealth({ last: e.last, os_build: e.hw?.os_build,
+  last_boot: e.hw?.last_boot, disk_free_gb: e.hw?.disk_free_gb, disk_total_gb: e.hw?.disk_total_gb,
+  antivirus: e.hw && 'antivirus' in e.hw ? e.hw.antivirus ?? null : undefined });
+const DOT: Record<Level, string> = { ok: 'bg-emerald-400', warn: 'bg-amber-400', bad: 'bg-red-400' };
+const TXT: Record<Level, string> = { ok: 'text-emerald-300', warn: 'text-amber-300', bad: 'text-red-300' };
+
+/** Motivos para revisar un equipo, en palabras del cliente: solo lo confirmado (lo que reporta el equipo) */
+export function reasons(e: Equipo): string[] {
+  const r: string[] = (healthOf(e)?.checks ?? []).filter(c => c.level !== 'ok').map(c => c.text);
   const k = officeKind(e);
   if (OUT_OF_SUPPORT.has(k)) r.push(`${k}: Microsoft ya no lo actualiza`);
   if (e.deprovisioned) r.push('Licencia desconectada: la cuenta se quitó de este equipo, Office va a dejar de funcionar');
   else if (e.license_ok === false) r.push('Licencia sin activar');
-  if (k === 'Microsoft 365' && !hasLic && e.source === 'agente') r.push('No sabemos con qué cuenta se activó');
   if (e.personal_license) r.push('Tiene además Microsoft 365 Familia');
   const pers = (e.accounts ?? []).filter(a => a.kind === 'personal');
   if (pers.length) r.push(`Cuenta personal en Office: ${pers.map(a => a.email).join(', ')}`);
@@ -87,8 +94,8 @@ function Bar({ value, max }: { value: number; max: number }) {
 }
 
 // ── Componente ─────────────────────────────────────────────────────────────────────────────────────────────
-export function EquiposLicencias({ equipos, licencias, cuentas = [], entra = [], activaciones = [] }: {
-  equipos: Equipo[]; licencias: Licencia[]; cuentas?: Cuenta[]; entra?: EntraSinVer[]; activaciones?: Activacion[];
+export function EquiposLicencias({ equipos, licencias, cuentas = [], activaciones = [] }: {
+  equipos: Equipo[]; licencias: Licencia[]; cuentas?: Cuenta[]; activaciones?: Activacion[];
 }) {
   const [cat, setCat] = useState<Cat>('all');
   const [tenant, setTenant] = useState<string | null>(null);   // nombre de la licencia M365
@@ -105,7 +112,7 @@ export function EquiposLicencias({ equipos, licencias, cuentas = [], entra = [],
   const bizLics = licencias.filter(l => l.kind === 'm365');
   const officeLics = (e: Equipo) => (e.licenses ?? []).filter(n => !avNames.has(n));
   const tenantOf = (e: Equipo) => bizLics.find(l => (e.licenses ?? []).includes(l.name)) ?? null;
-  const why = (e: Equipo) => reasons(e, officeLics(e).length > 0);
+  const why = (e: Equipo) => reasons(e);
   // Nombre corto de una licencia por su nombre completo ("chapalia", "Familia", "Malwarebytes Premium Security")
   const short = (n: string) => { const l = licencias.find(x => x.name === n); return l ? shortLic(l) : shortName(n); };
   const toReview = equipos.filter(e => why(e).length > 0);
@@ -258,7 +265,7 @@ export function EquiposLicencias({ equipos, licencias, cuentas = [], entra = [],
                 <th className="py-2 pr-4 font-medium">Office</th>
                 <th className="py-2 pr-4 font-medium">Licencia</th>
                 <th className="py-2 pr-4 font-medium">Cuentas en Office</th>
-                <th className="py-2 font-medium text-right">Visto</th>
+                <th className="py-2 font-medium">Estado del equipo</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-white/[0.05]">
@@ -292,9 +299,22 @@ export function EquiposLicencias({ equipos, licencias, cuentas = [], entra = [],
                             </span>))
                         : <span className="hidden md:inline text-xs text-slate-600">—</span>}
                     </td>
-                    <td className="block md:table-cell md:py-3 text-xs text-slate-500 md:text-right whitespace-nowrap">
-                      {e.last ? fmtDate(e.last) : e.source === 'inventario' ? 'inventario' : ''}
-                      <ChevronRight className="hidden md:inline w-4 h-4 ml-1 -mt-0.5 text-slate-600 group-hover:text-cyan-300" aria-hidden="true" />
+                    <td className="block md:table-cell md:py-3 text-xs">
+                      {(() => {
+                        const h = healthOf(e);
+                        if (!h) return <span className="text-slate-500">Solo inventario de ManageEngine</span>;
+                        const bad = h.checks.filter(c => c.level !== 'ok');
+                        return (
+                          <span className="flex items-start gap-2">
+                            <span className={`mt-1 h-2 w-2 shrink-0 rounded-full ${DOT[h.level]}`} aria-hidden="true" />
+                            <span className="min-w-0">
+                              <span className={`block ${TXT[h.level]}`}>{bad.length ? bad[0].label + (bad.length > 1 ? ` y ${bad.length - 1} más` : '') : 'Al día'}</span>
+                              <span className="block text-slate-500">{e.last ? `reportó ${fmtDate(e.last)}` : ''}</span>
+                            </span>
+                            <ChevronRight className="hidden md:inline ml-auto w-4 h-4 shrink-0 text-slate-600 group-hover:text-cyan-300" aria-hidden="true" />
+                          </span>
+                        );
+                      })()}
                     </td>
                   </tr>
                 );
@@ -309,10 +329,9 @@ export function EquiposLicencias({ equipos, licencias, cuentas = [], entra = [],
         <div className="space-y-8">
           {m365Lics.map(l => {
             const list = shown.filter(e => (e.licenses ?? []).includes(l.name));
-            const unseen = entra.filter(x => x.tenant && l.name.toLowerCase().includes(`(${x.tenant.toLowerCase()}.`));
             const acts = actOf(l);
             const max = l.kind === 'm365' ? (l.max_devices ?? l.quantity * 5) : l.quantity;
-            if (!list.length && !unseen.length && filtersOn) return null;
+            if (!list.length && filtersOn) return null;
             return (
               <div key={l.name} className={`border-t ${LINE} pt-4`}>
                 <div className="mb-3 flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
@@ -343,19 +362,6 @@ export function EquiposLicencias({ equipos, licencias, cuentas = [], entra = [],
                   {list.map(e => <Row key={e.name} e={e} />)}
                   {!list.length && <p className="px-2 py-3 text-xs text-slate-500">Ningún equipo con ese filtro.</p>}
                 </div>
-                {unseen.length > 0 && !review && (
-                  <div className="mt-3">
-                    <p className="px-2 text-[11px] uppercase tracking-wider text-slate-500">Registrados en Microsoft, sin el agente de Cenas IT ({unseen.length})</p>
-                    <ul className="mt-1 grid gap-x-6 sm:grid-cols-2">
-                      {unseen.map(x => (
-                        <li key={x.name} className="flex items-baseline justify-between gap-3 px-2 py-1 text-xs">
-                          <span className="font-mono text-slate-400 truncate">{x.name}</span>
-                          <span className="text-slate-500 whitespace-nowrap">{x.seen?.length ? <span className="text-amber-300">en la oficina, sin agente</span> : x.last_sign_in ? `último uso ${fmtDate(x.last_sign_in)}` : 'fuera de la oficina'}</span>
-                        </li>
-                      ))}
-                    </ul>
-                  </div>
-                )}
               </div>
             );
           })}
@@ -440,6 +446,7 @@ function Ficha({ e, why, lics, tenant, showUser, onClose, onCopy }: {
     window.addEventListener('keydown', k);
     return () => window.removeEventListener('keydown', k);
   }, [onClose]);
+  const health = healthOf(e);
   const estado = e.deprovisioned ? 'Desconectada (la cuenta se quitó de este equipo)' : e.license_ok === true ? 'Activa' : e.license_ok === false ? 'Sin activar' : catOf(e) === 'legacy' ? 'Compra única' : '—';
   const items: [string, React.ReactNode][] = [
     ['Office', e.office ?? 'Sin Office'],
@@ -448,14 +455,13 @@ function Ficha({ e, why, lics, tenant, showUser, onClose, onCopy }: {
     ['Cuentas en Office', (e.accounts ?? []).length ? e.accounts!.map(a => `${a.email}${a.kind === 'personal' ? ' (personal)' : a.foreign ? ' (otra empresa)' : ''}`).join('\n') : '—'],
     ...(showUser ? [['Sesión de Windows', e.user ?? '—'] as [string, React.ReactNode]] : []),
     ['Equipo', [e.hw?.maker, e.hw?.model].filter(Boolean).join(' ') || '—'],
-    ['Windows', e.hw?.os_build ?? '—'],
     ...(e.hw?.ram_gb ? [['Memoria', `${e.hw.ram_gb} GB`] as [string, React.ReactNode]] : []),
-    ['Antivirus', e.antivirus ?? 'Microsoft Defender'],
     ['Último reporte', e.last ? new Date(e.last).toLocaleString('es-UY', { dateStyle: 'medium', timeStyle: 'short' }) : e.source === 'inventario' ? 'Solo en el inventario de ManageEngine' : '—'],
   ];
   const resumen = [
     `Equipo: ${e.name}`,
     ...items.map(([k, v]) => `${k}: ${typeof v === 'string' ? v.replace(/\n/g, ', ') : ''}`).filter(l => !/: $/.test(l)),
+    ...(health ? health.checks.map(c => `${c.label}: ${c.text}`) : []),
     ...(why.length ? ['Para revisar:', ...why.map(w => `- ${w}`)] : ['Para revisar: nada']),
   ].join('\n');
   return (
@@ -476,6 +482,19 @@ function Ficha({ e, why, lics, tenant, showUser, onClose, onCopy }: {
             <div className="rounded-md border border-amber-400/25 bg-amber-400/[0.06] px-4 py-3">
               <p className="text-[11px] uppercase tracking-wider text-amber-300/80 mb-1">Para revisar</p>
               <ul className="space-y-1 text-[13px] text-amber-100">{why.map(w => <li key={w}>{w}</li>)}</ul>
+            </div>
+          )}
+          {health && (
+            <div>
+              <p className="text-[11px] uppercase tracking-wider text-slate-500 mb-1">Estado del equipo</p>
+              <ul className="divide-y divide-white/[0.06]">
+                {health.checks.map(c => (
+                  <li key={c.key} className="grid grid-cols-[8.5rem_1fr] gap-3 py-2">
+                    <span className="flex items-center gap-2 text-xs text-slate-500"><span className={`h-2 w-2 rounded-full ${DOT[c.level]}`} aria-hidden="true" />{c.label}</span>
+                    <span className={`text-[13px] ${c.level === 'ok' ? 'text-slate-200' : TXT[c.level]}`}>{c.text}</span>
+                  </li>
+                ))}
+              </ul>
             </div>
           )}
           <dl className="divide-y divide-white/[0.06]">

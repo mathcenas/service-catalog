@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { ArrowRight, CheckCircle2, LayoutDashboard, Monitor, ShieldBan } from 'lucide-react';
 import { summarizeBlocks, type Beat } from '../components/share/BrowsingBlocks';
-import { EquiposLicencias, type Activacion, type Cuenta, type EntraSinVer, type Equipo, type Licencia } from '../components/share/EquiposLicencias';
+import { EquiposLicencias, reasons, type Activacion, type Cuenta, type Equipo, type Licencia } from '../components/share/EquiposLicencias';
 
 // /filtros/<token> ("Tus equipos"): página propia de un cliente con sus equipos (Office y licencia), las apps
 // que se le bloquean a cada equipo (y cuántas veces se intentó abrirlas) y las que usa. Se llega también desde
@@ -11,7 +11,7 @@ import { EquiposLicencias, type Activacion, type Cuenta, type EntraSinVer, type 
 type AppStat = { app: string; today: number; week: number; last: string | null; days: { day: string; n: number }[]; first_today?: string | null; last_today?: string | null; active_days?: number };
 type Device = { device: string; name: string; pcs?: string[]; ips?: string[]; last_report: string; blocked: AppStat[]; allowed: AppStat[] };
 type Data = { client: string | null; label: string | null; share_path?: string | null; days: string[]; devices: Device[]; beats: Beat[];
-  equipos?: Equipo[]; licencias?: Licencia[]; cuentas?: Cuenta[]; entra_sin_ver?: EntraSinVer[]; activaciones?: Activacion[] };
+  equipos?: Equipo[]; licencias?: Licencia[]; cuentas?: Cuenta[]; activaciones?: Activacion[] };
 
 const SUPABASE_URL = import.meta.env.VITE_SUPABASE_URL as string;
 const fmt = (n: number) => n.toLocaleString('es-UY');
@@ -37,8 +37,6 @@ function Bars({ days, tone }: { days: { day: string; n: number }[]; tone: 'block
     </div>
   );
 }
-
-const OUT_OF_SUPPORT = /\b(2010|2013|2016|2019)\b/;
 
 export function BrowsingReportPage({ token }: { token: string }) {
   const [data, setData] = useState<Data | null>(null);
@@ -76,7 +74,7 @@ export function BrowsingReportPage({ token }: { token: string }) {
   const showEquipos = hasEquipos && (tab === 'equipos' || !hasNav);
   const navCount = sortedDevices.length;
   const weekBlocks = sortedDevices.reduce((n, d) => n + d.blocked.reduce((m, x) => m + x.week, 0), 0);
-  const officeAlerts = (data?.equipos ?? []).filter(e => e.license_ok === false || e.deprovisioned || e.personal_license || (e.accounts ?? []).some(a => a.kind === 'personal' || a.foreign) || (!/365/.test(e.office ?? '') && OUT_OF_SUPPORT.test(e.office ?? ''))).length;
+  const officeAlerts = (data?.equipos ?? []).filter(e => reasons(e).length > 0).length;
 
   return (
     <div className="min-h-screen bg-[#0B192C] text-slate-200">
@@ -107,7 +105,7 @@ export function BrowsingReportPage({ token }: { token: string }) {
               {hasEquipos && <span><span className="text-white font-semibold tabular-nums">{data.equipos!.length}</span> equipos</span>}
               {hasNav && <span><span className="text-white font-semibold tabular-nums">{navCount}</span> con filtro de navegación</span>}
               {hasNav && <span><span className="text-white font-semibold tabular-nums">{fmt(weekBlocks)}</span> intentos bloqueados en 7 días</span>}
-              {officeAlerts > 0 && <span className="text-amber-400"><span className="font-semibold tabular-nums">{officeAlerts}</span> {officeAlerts === 1 ? 'equipo a revisar' : 'equipos a revisar'} en Office</span>}
+              {officeAlerts > 0 && <span className="text-amber-400"><span className="font-semibold tabular-nums">{officeAlerts}</span> {officeAlerts === 1 ? 'equipo a revisar' : 'equipos a revisar'}</span>}
             </div>
 
             {hasNav && hasEquipos && (
@@ -191,8 +189,7 @@ export function BrowsingReportPage({ token }: { token: string }) {
         </div>
         )}
 
-        {showEquipos && <EquiposLicencias equipos={data!.equipos!} licencias={data!.licencias ?? []} cuentas={data!.cuentas ?? []}
-          entra={data!.entra_sin_ver ?? []} activaciones={data!.activaciones ?? []} />}
+        {showEquipos && <EquiposLicencias equipos={data!.equipos!} licencias={data!.licencias ?? []} cuentas={data!.cuentas ?? []} activaciones={data!.activaciones ?? []} />}
 
         {ruleRows.map(r => (
           <section key={r.device} className="bg-[#1E293B] rounded-xl border border-white/5 p-5">
