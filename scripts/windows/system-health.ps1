@@ -423,7 +423,8 @@ if ($CHECK_HYPERV_CHECKPOINTS -and (Get-Command Get-VMSnapshot -ErrorAction Sile
 # ---------- Máquinas virtuales: ¿están prendidas? (1.18.0) ----------
 # Hyper-V (Get-VM) y VMware Workstation (procesos vmware-vmx.exe + las .vmx conocidas). Si una VM que estuvo
 # prendida en los últimos 7 días ahora está apagada (ej. el equipo se reinició por Windows Update y la VM no
-# arranca sola) → falla. En Hyper-V además avisa si una VM prendida no está configurada para arrancar sola.
+# arranca sola) → falla. Además avisa si una VM prendida no arranca sola: en Hyper-V por AutomaticStartAction;
+# en VMware si no es una VM compartida con auto-arranque ni la arranca una tarea programada con vmrun.
 # Recuerda qué VMs vio prendidas en logs\vms-seen.json. $CHECK_VMS = $false en config.ps1 para no revisar.
 $CHECK_VMS = if (Get-Variable 'CHECK_VMS' -ErrorAction SilentlyContinue) { $CHECK_VMS } else { $true }
 $vmList = @()
@@ -451,11 +452,41 @@ if ($CHECK_VMS) {
         }
         $vmRoot = if (Get-Variable 'VM_ROOT_DIR' -ErrorAction SilentlyContinue) { $VM_ROOT_DIR } else { '' }
         if ($vmRoot -and (Test-Path $vmRoot)) { $knownVmx += @(Get-ChildItem $vmRoot -Filter *.vmx -Recurse -Depth 1 -ErrorAction SilentlyContinue | ForEach-Object FullName) }
-        foreach ($vmx in @(($knownVmx + $runningVmx) | Where-Object { $_ -and (Test-Path $_) } | ForEach-Object { $_.ToLower() } | Sort-Object -Unique)) {
+        # ¿Arranca sola? Dos formas en Workstation:
+        #  - "VM compartida" (Shared VMs, servicio VMware Workstation Server/hostd) con auto-arranque:
+        #    C:\ProgramData\VMware\hostd\vmInventory.xml (objID → .vmx) y vmAutoStart.xml (objID → startAction)
+        #  - una tarea programada que corre "vmrun start <.vmx>" al iniciar el equipo
+        $sharedAuto = @{}
+        $hostd = Join-Path $env:ProgramData 'VMware\hostd'
+        $hostdSvc = Get-Service -Name 'VMwareHostd' -ErrorAction SilentlyContinue
+        if ((Test-Path "$hostd\vmInventory.xml") -and (Test-Path "$hostd\vmAutoStart.xml")) {
+            $invXml = Get-Content "$hostd\vmInventory.xml" -Raw -ErrorAction SilentlyContinue
+            $autoXml = Get-Content "$hostd\vmAutoStart.xml" -Raw -ErrorAction SilentlyContinue
+            foreach ($m in [regex]::Matches("$invXml", '(?s)<ConfigEntry[^>]*>.*?<objID>\s*(\d+)\s*</objID>.*?<vmxCfgPath>\s*(.+?)\s*</vmxCfgPath>.*?</ConfigEntry>')) {
+                $objId = $m.Groups[1].Value; $path = $m.Groups[2].Value.ToLower()
+                $act = [regex]::Match("$autoXml", "(?s)<key>\s*(?:vim\.VirtualMachine:)?$objId\s*</key>.*?<startAction>\s*(\w+)\s*</startAction>")
+                $on = $act.Success -and $act.Groups[1].Value -match '(?i)power(ed)?on'
+                # Sin el servicio en automático, el auto-arranque de las compartidas no corre
+                $sharedAuto[$path] = $on -and $hostdSvc -and "$($hostdSvc.StartType)" -eq 'Automatic'
+            }
+        }
+        $taskVmx = @()
+        try {
+            foreach ($t in @(Get-ScheduledTask -ErrorAction SilentlyContinue | Where-Object { $_.State -ne 'Disabled' })) {
+                foreach ($act in @($t.Actions)) {
+                    $line = "$($act.Execute) $($act.Arguments)"
+                    if ($line -match '(?i)vmrun' -and $line -match '(?i)\bstart\b') {
+                        foreach ($mm in [regex]::Matches($line, '(?i)[A-Za-z]:\\[^"]+?\.vmx')) { $taskVmx += $mm.Value.ToLower() }
+                    }
+                }
+            }
+        } catch {}
+        foreach ($vmx in @(($knownVmx + $runningVmx + @($sharedAuto.Keys)) | Where-Object { $_ -and (Test-Path $_) } | ForEach-Object { $_.ToLower() } | Sort-Object -Unique)) {
             $vmName = [IO.Path]::GetFileNameWithoutExtension($vmx)
             $dn = Select-String -Path $vmx -Pattern '^displayName\s*=\s*"(.+)"' -ErrorAction SilentlyContinue | Select-Object -First 1
             if ($dn) { $vmName = $dn.Matches[0].Groups[1].Value }
-            $vmList += [ordered]@{ name = $vmName; hypervisor = 'vmware'; running = ($runningVmx -contains $vmx); state = $(if ($runningVmx -contains $vmx) { 'Running' } else { 'Off' }); autostart = $null; path = $vmx }
+            $auto = if ($sharedAuto[$vmx]) { 'shared' } elseif ($taskVmx -contains $vmx) { 'task' } else { 'none' }
+            $vmList += [ordered]@{ name = $vmName; hypervisor = 'vmware'; running = ($runningVmx -contains $vmx); state = $(if ($runningVmx -contains $vmx) { 'Running' } else { 'Off' }); autostart = $auto; shared = $sharedAuto.ContainsKey($vmx); path = $vmx }
         }
     } catch { Write-Log "⚠️ VMware (VMs): $($_.Exception.Message)" }
 
@@ -467,7 +498,7 @@ if ($CHECK_VMS) {
         $key = "$($v.hypervisor)|$($v.name)"
         if ($v.running) {
             $vmSeen[$key] = $now
-            if ($v.hypervisor -eq 'hyperv' -and $v.autostart -eq 'Nothing') {
+            if (($v.hypervisor -eq 'hyperv' -and $v.autostart -eq 'Nothing') -or ($v.hypervisor -eq 'vmware' -and $v.autostart -eq 'none')) {
                 $vmIssues += "VM $($v.name): no arranca sola si el equipo se reinicia"
                 if ($hwStatus -eq 'success') { $hwStatus = 'warning' }
             }
@@ -615,6 +646,22 @@ try {
     }
 } catch {}   # sin eventos en el período, Get-WinEvent tira error: queda la lista vacía
 
+# 1.18.0: reinicio en las últimas 24 h → aviso con la causa (un corte inesperado es falla).
+# Con eso se ve en el portal un reinicio de Windows Update a mitad de semana aunque todo haya vuelto bien.
+$rebootIssues = @()
+$lastBoot = $powerEvents | Where-Object { $_.kind -eq 'boot' } | Sort-Object { $_.at } -Descending | Select-Object -First 1
+if ($lastBoot -and ([datetime]::Parse($lastBoot.at).ToUniversalTime() -gt (Get-Date).ToUniversalTime().AddHours(-24))) {
+    $bootAt = [datetime]::Parse($lastBoot.at).ToLocalTime()
+    $before = @($powerEvents | Where-Object { $_.at -le $lastBoot.at -and $_.at -ge ([datetime]::Parse($lastBoot.at).ToUniversalTime().AddMinutes(-30).ToString("yyyy-MM-dd'T'HH:mm:ss'Z'")) })
+    $req = $before | Where-Object { $_.kind -eq 'requested' } | Select-Object -First 1
+    $why = if ($before | Where-Object { $_.kind -in 'unexpected', 'unexpected_prev' }) { 'se apagó de golpe (corte de luz o cuelgue)' }
+           elseif ($req -and "$($req.detail)" -match '(?i)svchost|TrustedInstaller|MoUsoCoreWorker|wuauclt|usoclient') { 'reinicio por Windows Update' }
+           elseif ($req) { "reinicio pedido ($(("$($req.detail)" -split ' · ')[1]))" }
+           else { 'reinicio' }
+    $rebootIssues += "Se reinició el $($bootAt.ToString('dd/MM HH:mm')): $why"
+    if ($why -like 'se apagó*') { $hwStatus = 'failed' } elseif ($hwStatus -eq 'success') { $hwStatus = 'warning' }
+}
+
 $issueList = @()
 if     ($cpuUsage   -gt 80) { $issueList += "CPU alta ($cpuUsage%)" }
 if     ($ramUsePct  -gt 80) { $issueList += "RAM alta ($ramUsePct%)" }
@@ -636,6 +683,7 @@ $issueList += $diskEventIssues
 $issueList += $diskInitIssues
 $issueList += $hvIssues
 $issueList += $vmIssues
+$issueList += $rebootIssues
 # ---------- Tailscale: sesión y vencimiento de claves ----------
 # Avisa si la sesión de este equipo venció o si la clave de este equipo o de otro del túnel
 # vence en 7 días o menos (o ya venció). $TAILSCALE_IGNORE (config.ps1): nombres a ignorar,
