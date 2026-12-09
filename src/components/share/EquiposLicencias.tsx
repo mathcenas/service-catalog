@@ -12,6 +12,8 @@ export type Equipo = {
   copilot: boolean; last: string | null; source: 'agente' | 'inventario'; account?: string | null; licenses?: string[];
   antivirus?: string | null; accounts?: { email: string; kind: string; foreign?: boolean }[];
   state?: string | null; deprovisioned?: boolean; script?: string | null;
+  /** Nombre completo (Windows corta el hostname en 15 caracteres) */ full_name?: string | null;
+  conexion?: string | null;
   hw?: { maker: string | null; model: string | null; os_build: string | null; ram_gb: number | null; ips: string[];
     last_boot?: string | null; disk_free_gb?: number | null; disk_total_gb?: number | null; antivirus?: string | null };
 };
@@ -49,7 +51,28 @@ const officeShort = (e: Equipo) => {
 /** Semáforo del equipo con lo que reporta su agente (solo los que tienen device-report) */
 const healthOf = (e: Equipo) => e.source !== 'agente' ? null : deviceHealth({ last: e.last, os_build: e.hw?.os_build,
   last_boot: e.hw?.last_boot, disk_free_gb: e.hw?.disk_free_gb, disk_total_gb: e.hw?.disk_total_gb,
-  antivirus: e.hw && 'antivirus' in e.hw ? e.hw.antivirus ?? null : undefined });
+  antivirus: e.hw && 'antivirus' in e.hw ? e.hw.antivirus ?? null : undefined }, Date.now(), 'cliente');
+/** Cuenta de empresa con la que se usa la licencia (la que figura en Office) */
+const acctOf = (e: Equipo) => (e.accounts ?? []).find(a => a.kind === 'empresa' && !a.foreign)?.email ?? null;
+
+/** Licencia + cuenta en una sola celda: el cliente quiere saber qué licencia usa cada equipo y con qué cuenta */
+function LicCell({ e, lics }: { e: Equipo; lics: string[] }) {
+  const others = (e.accounts ?? []).filter(a => a.kind === 'personal' || a.foreign);
+  return (
+    <>
+      <span className="flex flex-wrap items-center gap-1.5">
+        {lics.map(n => <span key={n} className="font-mono text-xs text-cyan-300">{n}</span>)}
+        {stateBadge(e)}
+      </span>
+      {acctOf(e) && <span className="block text-xs text-slate-400 break-all">{acctOf(e)}</span>}
+      {others.length > 0 && <span className="block text-xs text-amber-300 break-all" title={others.map(a => a.email).join(', ')}>
+        + {others.length === 1 ? 'cuenta personal' : `${others.length} cuentas personales`}</span>}
+    </>
+  );
+}
+
+/** Nombre para mostrar: el completo si lo sabemos */
+const nm = (e: Equipo) => e.full_name || e.name;
 const DOT: Record<Level, string> = { ok: 'bg-emerald-400', warn: 'bg-amber-400', bad: 'bg-red-400' };
 const TXT: Record<Level, string> = { ok: 'text-emerald-300', warn: 'text-amber-300', bad: 'text-red-300' };
 
@@ -122,7 +145,7 @@ export function EquiposLicencias({ equipos, licencias, cuentas = [], activacione
     if (tenant && !(e.licenses ?? []).includes(tenant)) return false;
     if (review && !why(e).length) return false;
     if (q) {
-      const hay = `${e.name} ${showUser ? e.user ?? '' : ''} ${e.office ?? ''} ${(e.accounts ?? []).map(a => a.email).join(' ')} ${officeLics(e).join(' ')}`.toLowerCase();
+      const hay = `${e.name} ${e.full_name ?? ''} ${showUser ? e.user ?? '' : ''} ${e.office ?? ''} ${(e.accounts ?? []).map(a => a.email).join(' ')} ${officeLics(e).join(' ')}`.toLowerCase();
       if (!hay.includes(q.toLowerCase())) return false;
     }
     return true;
@@ -141,9 +164,9 @@ export function EquiposLicencias({ equipos, licencias, cuentas = [], activacione
 
   // ── Exportar ──
   const rowsFor = (list: Equipo[]) => list.map(e => ({
-    Equipo: e.name, 'Usuario de Windows': e.user ?? '', Office: e.office ?? '', Licencia: officeLics(e).map(short).join(' + '),
+    Equipo: nm(e), 'Usuario de Windows': e.user ?? '', Office: e.office ?? '', Licencia: officeLics(e).map(short).join(' + '),
     Estado: e.deprovisioned ? 'Desconectada' : e.license_ok === true ? 'Activa' : e.license_ok === false ? 'Sin activar' : '',
-    Cuentas: (e.accounts ?? []).map(a => `${a.email}${a.kind === 'personal' ? ' (personal)' : a.foreign ? ' (otra empresa)' : ''}`).join('; '),
+    Cuenta: (e.accounts ?? []).map(a => `${a.email}${a.kind === 'personal' ? ' (personal)' : a.foreign ? ' (otra empresa)' : ''}`).join('; '),
     Antivirus: e.antivirus ?? '', 'Visto': e.last ? new Date(e.last).toLocaleDateString('es-UY') : '', 'Para revisar': why(e).join('; '),
   }));
   const copy = async (text: string, msg: string) => {
@@ -175,9 +198,10 @@ export function EquiposLicencias({ equipos, licencias, cuentas = [], activacione
   // Fila compacta (vistas por tenant y por cuenta)
   const Row = ({ e }: { e: Equipo }) => (
     <button onClick={() => pick(e)} className="group grid w-full grid-cols-1 sm:grid-cols-[minmax(0,13rem)_minmax(0,1fr)_auto_1rem] items-center gap-x-4 gap-y-1 px-2 py-2.5 text-left hover:bg-white/[0.03] transition-colors">
-      <span className="font-mono text-[13px] text-white truncate">{e.name}</span>
+      <span className="font-mono text-[13px] text-white truncate">{nm(e)}</span>
       <span className="text-[13px] text-slate-300 truncate">{officeShort(e) || <span className="text-slate-500">Sin Office</span>}
-        {(e.accounts ?? []).some(a => a.kind === 'personal' || a.foreign) && <span className="text-amber-300"> · cuenta personal</span>}</span>
+        {acctOf(e) && <span className="text-slate-500"> · {acctOf(e)}</span>}
+        {(e.accounts ?? []).some(a => a.kind === 'personal' || a.foreign) && <span className="text-amber-300"> · + cuenta personal</span>}</span>
       <span className="flex gap-1.5">{stateBadge(e)}{why(e).length > 0 && !e.deprovisioned && <Badge tone="warn">Revisar</Badge>}</span>
       <ChevronRight className="hidden sm:block w-4 h-4 text-slate-600 group-hover:text-cyan-300" aria-hidden="true" />
     </button>
@@ -264,7 +288,6 @@ export function EquiposLicencias({ equipos, licencias, cuentas = [], activacione
                 {showUser && <th className="py-2 pr-4 font-medium">Sesión de Windows</th>}
                 <th className="py-2 pr-4 font-medium">Office</th>
                 <th className="py-2 pr-4 font-medium">Licencia</th>
-                <th className="py-2 pr-4 font-medium">Cuentas en Office</th>
                 <th className="py-2 font-medium">Estado del equipo</th>
               </tr>
             </thead>
@@ -276,7 +299,7 @@ export function EquiposLicencias({ equipos, licencias, cuentas = [], activacione
                     <td className="block md:table-cell md:py-3 md:pr-4">
                       <span className="flex items-center gap-2">
                         {w.length > 0 && <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-amber-400" title={w.join(' · ')} aria-label="Para revisar" />}
-                        <span className="font-mono text-[13px] font-medium text-white">{e.name}</span>
+                        <span className="font-mono text-[13px] font-medium text-white">{nm(e)}</span>
                       </span>
                       {e.hw?.model && <span className="block text-[11px] text-slate-500 truncate max-w-[14rem]">{[e.hw.maker, e.hw.model].filter(Boolean).join(' ')}</span>}
                     </td>
@@ -285,19 +308,8 @@ export function EquiposLicencias({ equipos, licencias, cuentas = [], activacione
                       {officeShort(e) || <span className="text-slate-500">Sin Office</span>}
                       {e.copilot && <span className="ml-1.5"><Badge tone="info">Copilot</Badge></span>}
                     </td>
-                    <td className="block md:table-cell md:py-3 md:pr-4">
-                      <span className="flex flex-wrap items-center gap-1.5">
-                        {officeLics(e).map(n => <span key={n} className="font-mono text-xs text-cyan-300">{short(n)}</span>)}
-                        {stateBadge(e)}
-                      </span>
-                    </td>
                     <td className="block md:table-cell md:py-3 md:pr-4 min-w-0">
-                      {(e.accounts ?? []).length
-                        ? e.accounts!.map(a => (
-                            <span key={a.email} className={`block text-xs break-all ${a.kind === 'personal' || a.foreign ? 'text-amber-300' : 'text-slate-400'}`}>
-                              {a.email}{a.kind === 'personal' ? ' · personal' : a.foreign ? ' · otra empresa' : ''}
-                            </span>))
-                        : <span className="hidden md:inline text-xs text-slate-600">—</span>}
+                      <LicCell e={e} lics={officeLics(e).map(short)} />
                     </td>
                     <td className="block md:table-cell md:py-3 text-xs">
                       {(() => {
@@ -309,7 +321,7 @@ export function EquiposLicencias({ equipos, licencias, cuentas = [], activacione
                             <span className={`mt-1 h-2 w-2 shrink-0 rounded-full ${DOT[h.level]}`} aria-hidden="true" />
                             <span className="min-w-0">
                               <span className={`block ${TXT[h.level]}`}>{bad.length ? bad[0].label + (bad.length > 1 ? ` y ${bad.length - 1} más` : '') : 'Al día'}</span>
-                              <span className="block text-slate-500">{e.last ? `reportó ${fmtDate(e.last)}` : ''}</span>
+                              <span className="block text-slate-500">{[e.conexion && `por ${e.conexion}`, e.last && `reportó ${fmtDate(e.last)}`].filter(Boolean).join(' · ')}</span>
                             </span>
                             <ChevronRight className="hidden md:inline ml-auto w-4 h-4 shrink-0 text-slate-600 group-hover:text-cyan-300" aria-hidden="true" />
                           </span>
@@ -319,7 +331,7 @@ export function EquiposLicencias({ equipos, licencias, cuentas = [], activacione
                   </tr>
                 );
               })}
-              {!shown.length && <tr className="block md:table-row"><td colSpan={6} className="block md:table-cell py-6 text-center text-sm text-slate-400">Ningún equipo con ese filtro.</td></tr>}
+              {!shown.length && <tr className="block md:table-row"><td colSpan={5} className="block md:table-cell py-6 text-center text-sm text-slate-400">Ningún equipo con ese filtro.</td></tr>}
             </tbody>
           </table>
         </div>
@@ -451,27 +463,30 @@ function Ficha({ e, why, lics, tenant, showUser, onClose, onCopy }: {
   const items: [string, React.ReactNode][] = [
     ['Office', e.office ?? 'Sin Office'],
     ['Licencia', lics.length ? lics.join(' + ') : catOf(e) === 'm365' ? 'Sin identificar' : '—'],
+    ['Cuenta', acctOf(e) ?? '—'],
     ['Estado', estado],
-    ['Cuentas en Office', (e.accounts ?? []).length ? e.accounts!.map(a => `${a.email}${a.kind === 'personal' ? ' (personal)' : a.foreign ? ' (otra empresa)' : ''}`).join('\n') : '—'],
+    ...((e.accounts ?? []).some(a => a.kind === 'personal' || a.foreign)
+      ? [['Otras cuentas', e.accounts!.filter(a => a.kind === 'personal' || a.foreign).map(a => `${a.email} (${a.kind === 'personal' ? 'personal' : 'otra empresa'})`).join('\n')] as [string, React.ReactNode]] : []),
+    ...(e.conexion ? [['Conexión', e.conexion === 'Wi-Fi' ? 'Wi-Fi' : e.conexion === 'cable' ? 'Cable' : 'Cable y Wi-Fi'] as [string, React.ReactNode]] : []),
     ...(showUser ? [['Sesión de Windows', e.user ?? '—'] as [string, React.ReactNode]] : []),
     ['Equipo', [e.hw?.maker, e.hw?.model].filter(Boolean).join(' ') || '—'],
     ...(e.hw?.ram_gb ? [['Memoria', `${e.hw.ram_gb} GB`] as [string, React.ReactNode]] : []),
     ['Último reporte', e.last ? new Date(e.last).toLocaleString('es-UY', { dateStyle: 'medium', timeStyle: 'short' }) : e.source === 'inventario' ? 'Solo en el inventario de ManageEngine' : '—'],
   ];
   const resumen = [
-    `Equipo: ${e.name}`,
+    `Equipo: ${nm(e)}`,
     ...items.map(([k, v]) => `${k}: ${typeof v === 'string' ? v.replace(/\n/g, ', ') : ''}`).filter(l => !/: $/.test(l)),
     ...(health ? health.checks.map(c => `${c.label}: ${c.text}`) : []),
     ...(why.length ? ['Para revisar:', ...why.map(w => `- ${w}`)] : ['Para revisar: nada']),
   ].join('\n');
   return (
-    <div className="fixed inset-0 z-50 flex justify-end" role="dialog" aria-modal="true" aria-label={`Equipo ${e.name}`}>
+    <div className="fixed inset-0 z-50 flex justify-end" role="dialog" aria-modal="true" aria-label={`Equipo ${nm(e)}`}>
       <div className="fixed inset-0 bg-black/60" onClick={onClose} aria-hidden="true" />
       <aside className="relative z-10 flex h-full w-full max-w-md flex-col border-l border-white/10 bg-[#0F1D33] text-slate-200 shadow-2xl">
         <div className="flex items-start justify-between gap-4 border-b border-white/10 px-6 py-5">
           <div className="min-w-0">
             <p className="text-xs text-slate-400">{tenant ? `Microsoft 365 · ${shortLic(tenant)}` : officeKind(e)}</p>
-            <h2 className="mt-1 font-mono text-lg text-white truncate">{e.name}</h2>
+            <h2 className="mt-1 font-mono text-lg text-white truncate">{nm(e)}</h2>
           </div>
           <button onClick={onClose} aria-label="Cerrar" className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md text-slate-400 hover:bg-white/5 hover:text-white">
             <X className="w-4 h-4" aria-hidden="true" />

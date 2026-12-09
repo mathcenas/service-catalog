@@ -126,11 +126,22 @@ Deno.serve(async (req: Request) => {
     .select("data").eq("client_id", tk.client_id).eq("type", "managengine").order("imported_at", { ascending: false }).limit(1);
   const pcs = new Map<string, Record<string, unknown>>();
   const key = (h: string) => h.trim().toUpperCase().split(".")[0];
+  // Windows corta el nombre en 15 caracteres (NetBIOS): LAPTOP-ASUS-ROS es laptop-asus-rosana. El nombre completo
+  // viene del agente 2.1.9 o del CSV de ManageEngine (si hay uno solo que empiece igual).
+  const meRows = (((me?.[0] as any)?.data?.rows ?? []) as any[]).map(r => ({ ...r, k: key(String(r.computer ?? "")) })).filter(r => r.k);
+  const fullFromMe = (k: string) => {
+    if (k.length !== 15) return null;
+    const c = [...new Set(meRows.filter(r => r.k.length > 15 && r.k.slice(0, 15) === k).map(r => r.k))];
+    return c.length === 1 ? c[0] : null;
+  };
   for (const r of (dr ?? []) as any[]) {
     if (isHidden(r.hostname)) continue;
     const lic = r.office_license ?? {};
     pcs.set(key(r.hostname), {
-      name: key(r.hostname), user: r.local_user ?? null, office: lic.product || r.office || null,
+      name: key(r.hostname), full_name: (r.hardware?.full_name ? key(r.hardware.full_name) : null) ?? fullFromMe(key(r.hostname)),
+      // Conexión según las placas activas que reporta el equipo
+      conexion: (() => { const k = new Set(((r.hardware?.nics ?? []) as any[]).map(n => n?.kind)); return k.has("cable") && k.has("wifi") ? "cable y Wi-Fi" : k.has("wifi") ? "Wi-Fi" : k.has("cable") ? "cable" : null; })(),
+      user: r.local_user ?? null, office: lic.product || r.office || null,
       license_ok: lic.state ? /licensed|activad/i.test(String(lic.state)) : null,
       personal_license: /personal|familia/i.test(String(lic.others ?? "")), copilot: !!r.has_copilot,
       last: r.reported_at, source: "agente", account: lic.account || r.m365_user || null, licenses: [] as string[],
@@ -146,9 +157,10 @@ Deno.serve(async (req: Request) => {
       antivirus: String(r.hardware?.antivirus ?? "").split(/,\s*/).filter((a: string) => a && !/windows defender/i.test(a)).join(", ") || null,
     });
   }
-  for (const r of ((me?.[0] as any)?.data?.rows ?? []) as any[]) {
-    const k = key(String(r.computer ?? ""));
-    if (!k || pcs.has(k) || isHidden(k)) continue;
+  for (const r of meRows) {
+    const k = r.k as string;
+    // Ya está por el agente (con el nombre cortado en 15 caracteres o completo)
+    if (pcs.has(k) || pcs.has(k.slice(0, 15)) || isHidden(k)) continue;
     pcs.set(k, { name: k, user: r.loggedOnUser ?? null, office: (r.suites ?? []).join(", ") || null, license_ok: null,
       personal_license: false, copilot: !!r.hasCopilot, last: null, source: "inventario", account: null, licenses: [] as string[] });
   }
