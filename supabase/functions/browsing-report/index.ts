@@ -173,6 +173,13 @@ Deno.serve(async (req: Request) => {
   // todas las fuentes. Así "PC Canada" muestra a qué equipo corresponde.
   const { data: cd } = await supabase.rpc("client_devices", { p_client: tk.client_id });
   const ipToPc = new Map<string, string>();
+  // Equipos vistos en la oficina sin el agente: por el NAS (quién entra a las carpetas) o el router
+  const seenAt = new Map<string, string[]>();
+  for (const d of (cd ?? []) as { device_key: string; name: string | null; sources?: string[] }[]) {
+    const nm = d.device_key.startsWith("pc:") ? key(d.device_key.slice(3)) : null;
+    const at = (d.sources ?? []).filter(x => x === "nas" || x === "router");
+    if (nm && at.length) seenAt.set(nm.slice(0, 15), at);
+  }
   for (const d of (cd ?? []) as { device_key: string; name: string | null; hostname: string | null; ips: string[]; in_network: boolean }[]) {
     const nm = d.hostname ?? (d.device_key.startsWith("pc:") ? d.name : null);
     if (!nm || isHidden(nm)) continue;
@@ -234,7 +241,7 @@ Deno.serve(async (req: Request) => {
       const nm = key(String(d.deviceName ?? ""));
       if (!nm || known.has(nm.slice(0, 15)) || isHidden(nm) || /inactivo/i.test(String(d.status ?? ""))) continue;
       entra_sin_ver.push({ name: nm, tenant: t.split(".")[0] || null, last_sign_in: d.lastSignIn ?? null,
-        os: d.osVersion ?? null, join: d.trustType ?? null, imported_at: imp.imported_at });
+        os: d.osVersion ?? null, join: d.trustType ?? null, imported_at: imp.imported_at, seen: seenAt.get(nm.slice(0, 15)) ?? [] });
     }
   }
   // Activaciones de Office según Microsoft (Office365ActivationsUserDetail): por tenant, cuántas instalaciones

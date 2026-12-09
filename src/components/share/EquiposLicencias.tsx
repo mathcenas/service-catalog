@@ -15,7 +15,7 @@ export type Equipo = {
 };
 export type Cuenta = { email: string; license: string | null; devices: number; max_devices: number; equipos: string[] };
 export type Licencia = { name: string; quantity: number; unit: string; kind: string; in_use: number; devices?: number; max_devices?: number | null };
-export type EntraSinVer = { name: string; tenant: string | null; last_sign_in: string | null; os: string | null; join: string | null };
+export type EntraSinVer = { name: string; tenant: string | null; last_sign_in: string | null; os: string | null; join: string | null; seen?: string[] };
 export type Activacion = { tenant: string; license: string | null; user: string | null; windows: number; mac: number; mobile: number; limit: number; last_activated: string | null; report_date: string | null };
 
 // ── Clasificación ──────────────────────────────────────────────────────────────────────────────────────────
@@ -345,12 +345,12 @@ export function EquiposLicencias({ equipos, licencias, cuentas = [], entra = [],
                 </div>
                 {unseen.length > 0 && !review && (
                   <div className="mt-3">
-                    <p className="px-2 text-[11px] uppercase tracking-wider text-slate-500">Registrados en Microsoft, sin verlos en la oficina ({unseen.length})</p>
+                    <p className="px-2 text-[11px] uppercase tracking-wider text-slate-500">Registrados en Microsoft, sin el agente de Cenas IT ({unseen.length})</p>
                     <ul className="mt-1 grid gap-x-6 sm:grid-cols-2">
                       {unseen.map(x => (
                         <li key={x.name} className="flex items-baseline justify-between gap-3 px-2 py-1 text-xs">
                           <span className="font-mono text-slate-400 truncate">{x.name}</span>
-                          <span className="text-slate-500 whitespace-nowrap">{x.last_sign_in ? `último uso ${fmtDate(x.last_sign_in)}` : x.join ?? ''}</span>
+                          <span className="text-slate-500 whitespace-nowrap">{x.seen?.length ? <span className="text-amber-300">en la oficina, sin agente</span> : x.last_sign_in ? `último uso ${fmtDate(x.last_sign_in)}` : 'fuera de la oficina'}</span>
                         </li>
                       ))}
                     </ul>
