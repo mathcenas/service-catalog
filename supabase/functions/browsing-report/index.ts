@@ -120,7 +120,7 @@ Deno.serve(async (req: Request) => {
   // Equipos del cliente: reporte del agente (device_reports) y, para los que no reportan, el último CSV de
   // ManageEngine importado en el inventario. Solo nombre, usuario de Windows, Office/licencia y última vez visto.
   const { data: dr } = await supabase.from("device_reports")
-    .select("hostname, local_user, m365_user, office, office_license, office_accounts, has_copilot, reported_at, hardware")
+    .select("hostname, local_user, m365_user, office, office_license, office_accounts, has_copilot, reported_at, hardware, script_version")
     .eq("client_id", tk.client_id).order("hostname");
   const { data: me } = await supabase.from("inventory_imports")
     .select("data").eq("client_id", tk.client_id).eq("type", "managengine").order("imported_at", { ascending: false }).limit(1);
@@ -134,6 +134,11 @@ Deno.serve(async (req: Request) => {
       license_ok: lic.state ? /licensed|activad/i.test(String(lic.state)) : null,
       personal_license: /personal|familia/i.test(String(lic.others ?? "")), copilot: !!r.has_copilot,
       last: r.reported_at, source: "agente", account: lic.account || r.m365_user || null, licenses: [] as string[],
+      // Estado tal como lo da Office ("Licensed / Deprovisioned": la cuenta se quitó de la PC en el portal)
+      state: lic.state ?? null, deprovisioned: /deprovision/i.test(String(lic.state ?? "")),
+      script: r.script_version ?? null,
+      hw: { maker: r.hardware?.manufacturer ?? null, model: r.hardware?.model ?? null, os_build: r.hardware?.os_build ?? null,
+        ram_gb: r.hardware?.ram_gb ?? null, ips: (Array.isArray(r.hardware?.nics) ? r.hardware.nics : []).map((n: any) => n?.ip).filter(Boolean) },
       // Antivirus instalado además del Defender que trae Windows
       antivirus: String(r.hardware?.antivirus ?? "").split(/,\s*/).filter((a: string) => a && !/windows defender/i.test(a)).join(", ") || null,
     });
@@ -213,5 +218,40 @@ Deno.serve(async (req: Request) => {
     .sort((a, b) => b.devices - a.devices || a.email.localeCompare(b.email));
 
   const equipos = [...pcs.values()].sort((a, b) => String(a.name).localeCompare(String(b.name)));
-  return json({ client, label: tk.label, share_path, days, devices, beats, equipos, licencias, cuentas });
+
+  // Entra: el último listado de cada tenant. Los equipos activos que no vemos por ningún lado (ni agente ni
+  // inventario) se devuelven aparte: pueden ser PCs en casa usando la licencia, o equipos viejos a dar de baja.
+  const { data: ent } = await supabase.from("inventory_imports").select("data, imported_at")
+    .eq("client_id", tk.client_id).eq("type", "entra").order("imported_at", { ascending: false });
+  const seenTenant = new Set<string>();
+  const known = new Set([...pcs.keys()].map(k => k.slice(0, 15)));
+  const entra_sin_ver: Record<string, unknown>[] = [];
+  for (const imp of (ent ?? []) as any[]) {
+    const t = String(imp.data?.tenant ?? "");
+    if (seenTenant.has(t)) continue;
+    seenTenant.add(t);
+    for (const d of (imp.data?.entraDevices ?? []) as any[]) {
+      const nm = key(String(d.deviceName ?? ""));
+      if (!nm || known.has(nm.slice(0, 15)) || isHidden(nm) || /inactivo/i.test(String(d.status ?? ""))) continue;
+      entra_sin_ver.push({ name: nm, tenant: t.split(".")[0] || null, last_sign_in: d.lastSignIn ?? null,
+        os: d.osVersion ?? null, join: d.trustType ?? null, imported_at: imp.imported_at });
+    }
+  }
+  // Activaciones de Office según Microsoft (Office365ActivationsUserDetail): por tenant, cuántas instalaciones
+  // activadas tiene cada usuario. El límite es 5 por plataforma; Microsoft no dice en qué equipos.
+  const { data: act } = await supabase.from("inventory_imports").select("data, imported_at")
+    .eq("client_id", tk.client_id).eq("type", "m365_activations").order("imported_at", { ascending: false });
+  const seenAct = new Set<string>();
+  const activaciones: Record<string, unknown>[] = [];
+  for (const imp of (act ?? []) as any[]) {
+    const t = String(imp.data?.tenant ?? "");
+    if (seenAct.has(t)) continue;
+    seenAct.add(t);
+    const lic = m365.find(l => String(l.usage_match ?? "").toLowerCase() === String(imp.data?.tenant_id ?? "").toLowerCase());
+    for (const r of (imp.data?.rows ?? []) as any[])
+      activaciones.push({ tenant: t.split(".")[0], license: lic?.software_name ?? null, user: r.user ?? null,
+        windows: Number(r.windows ?? 0), mac: Number(r.mac ?? 0), mobile: Number(r.mobile ?? 0), limit: Number(r.limit ?? 5),
+        last_activated: r.last_activated ?? null, report_date: imp.data?.report_date ?? null });
+  }
+  return json({ client, label: tk.label, share_path, days, devices, beats, equipos, licencias, cuentas, entra_sin_ver, activaciones });
 });
