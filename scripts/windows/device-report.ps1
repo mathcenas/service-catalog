@@ -9,6 +9,7 @@
 #   Hostname, IP LAN, usuario Windows, usuario M365, usuario NAS,
 #   SO, Office/M365, Copilot, fabricante/modelo/serie, RAM, disco,
 #   licencia de Office/M365 en uso (2.1: producto, estado, cuenta).
+# 2.1.9: nombre completo de la PC (hardware.full_name); COMPUTERNAME corta en 15 caracteres.
 # 2.1.8: cuentas leídas de todos los campos de Office y de OneDrive.
 # 2.1.7: todas las cuentas con sesión en Office (email, tenant, empresa o personal).
 # 2.1.6: también IP y MAC de cada placa conectada (cable y Wi-Fi).
@@ -40,7 +41,7 @@
 #   $NAS_HOSTNAME, $OFFICE_TRUSTED_PATHS, $CSV_DESTINO (opcional)
 # =============================================================
 
-$SCRIPT_VERSION = "2.1.8"
+$SCRIPT_VERSION = "2.1.9"
 
 # ╔══════════════════════════════════════════════════════════════╗
 # ║               CONFIGURAR POR CLIENTE                        ║
@@ -414,6 +415,8 @@ $hardware = @{
     last_boot     = if ($osInfo -and $osInfo.LastBootUpTime) { $osInfo.LastBootUpTime.ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ") } else { "" }
     # Antivirus que Windows registra en el Centro de seguridad (solo en PCs; en servidores no existe)
     nics          = $nics
+    # 2.1.9: nombre completo (COMPUTERNAME corta en 15 caracteres: LAPTOP-ASUS-ROS en vez de laptop-asus-rosana)
+    full_name     = try { [System.Net.Dns]::GetHostName() } catch { "" }
     antivirus     = (@(Get-CimInstance -Namespace root/SecurityCenter2 -ClassName AntiVirusProduct -ErrorAction SilentlyContinue |
                       ForEach-Object { $_.displayName }) | Sort-Object -Unique) -join ', '
 }

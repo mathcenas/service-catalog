@@ -129,6 +129,8 @@ Deno.serve(async (req: Request) => {
       os_build: str(hw.os_build, 50),
       last_boot: str(hw.last_boot, 40),
       antivirus: str(hw.antivirus, 200),
+      // 2.1.9: nombre completo de la PC (el hostname viene cortado en 15 caracteres)
+      full_name: str(hw.full_name, 63),
       // 2.1.6: placas conectadas (cable/Wi-Fi) con IP y MAC, para cruzar con el router
       nics: Array.isArray(hw.nics) ? hw.nics.slice(0, 8).map((n: any) => ({
         ip: str(n?.ip, 45), mac: str(n?.mac, 17)?.toUpperCase() ?? null, kind: n?.kind === "wifi" ? "wifi" : "cable",

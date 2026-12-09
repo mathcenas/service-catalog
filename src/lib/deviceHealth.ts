@@ -18,7 +18,9 @@ const days = (iso: string | null | undefined, now: number) => iso ? (now - new D
 const ago = (d: number) => d < 1 / 24 ? 'hace minutos' : d < 1 ? `hace ${Math.floor(d * 24)} h` : `hace ${Math.floor(d)} ${Math.floor(d) === 1 ? 'día' : 'días'}`;
 const worst = (a: Level, b: Level): Level => (a === 'bad' || b === 'bad') ? 'bad' : (a === 'warn' || b === 'warn') ? 'warn' : 'ok';
 
-export function deviceHealth(h: HealthInput, now = Date.now()): { level: Level; checks: Check[] } {
+/** scope 'cliente': solo lo que le sirve al cliente (contacto, disco, antivirus). Las actualizaciones (Windows sin
+ *  soporte, reinicio pendiente) son trabajo nuestro: van solo en la vista interna. */
+export function deviceHealth(h: HealthInput, now = Date.now(), scope: 'cliente' | 'interno' = 'interno'): { level: Level; checks: Check[] } {
   const checks: Check[] = [];
   const d = days(h.last, now);
   if (d === null) checks.push({ key: 'contacto', label: 'Contacto', level: 'bad', text: 'El agente nunca reportó' });
@@ -26,12 +28,12 @@ export function deviceHealth(h: HealthInput, now = Date.now()): { level: Level; 
     text: d < 2 ? `Reportó ${ago(d)}` : `Sin reportar ${ago(d)}` });
 
   const build = Number(String(h.os_build ?? '').split('.')[2] ?? 0);
-  if (build) checks.push(build >= 22000
+  if (build && scope === 'interno') checks.push(build >= 22000
     ? { key: 'windows', label: 'Windows', level: 'ok', text: 'Windows 11' }
     : { key: 'windows', label: 'Windows', level: 'bad', text: 'Windows 10: sin actualizaciones de seguridad desde octubre de 2025' });
 
   const b = days(h.last_boot, now);
-  if (b !== null) checks.push({ key: 'reinicio', label: 'Reinicio', level: b < 14 ? 'ok' : b <= 30 ? 'warn' : 'bad',
+  if (b !== null && scope === 'interno') checks.push({ key: 'reinicio', label: 'Reinicio', level: b < 14 ? 'ok' : b <= 30 ? 'warn' : 'bad',
     text: b < 14 ? `Reiniciado ${ago(b)}` : `Sin reiniciar ${ago(b)}: las actualizaciones quedan pendientes` });
 
   const free = Number(h.disk_free_gb), total = Number(h.disk_total_gb);
