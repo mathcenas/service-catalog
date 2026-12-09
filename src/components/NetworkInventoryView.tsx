@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { supabase } from '../lib/supabase';
+import { deviceHealth, type Check, type Level } from '../lib/deviceHealth';
 
 // Red → Equipos: un solo tablero por cliente, una fila por equipo. El cruce lo hace la base (client_devices):
 // por MAC (agente 2.1.6 ↔ router ↔ Wi-Fi), por nombre (agente, DHCP, ManageEngine, Entra, NAS) y, si no hay otra,
@@ -20,6 +21,10 @@ type Row = {
   key: string; ips: string[]; macs: string[]; name: string; nameFrom: string; port: string; seen: string | null;
   winUser: string; office: string; savedNas: string; nasUsers: string[]; sources: string[];
   flags: string[]; inNetwork: boolean;
+  /** Semáforo con lo que reporta el agente; null si no tiene agente */
+  health: { level: Level; checks: Check[] } | null;
+  /** PC Windows que el NAS o el router ven en la oficina y no tiene nuestro agente */
+  noAgent: boolean;
   /** ManageEngine: true = tiene el agente (CSV de ME o reporta el device-report); false = PC Windows sin agente */
   me: boolean | null;
   /** Qué es: servicio del catálogo (NAS, servidor, VM y su host), tipo que reconoce el router o MAC virtual */
@@ -40,6 +45,8 @@ export function NetworkInventoryView() {
   const [clientId, setClientId] = useState('');
   const [devs, setDevs] = useState<Dev[]>([]);
   const [office, setOffice] = useState<Map<string, string>>(new Map());
+  const [health, setHealth] = useState<Map<string, { level: Level; checks: Check[] }>>(new Map());
+  const [onlyIssues, setOnlyIssues] = useState(false);
   const [acl, setAcl] = useState<{ at: string; users: AclUser[]; shares: AclShare[] } | null>(null);
   const [hasMe, setHasMe] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -82,7 +89,7 @@ export function NetworkInventoryView() {
           .in('service_id', ids).eq('source', 'system-health')
           .gte('received_at', new Date(Date.now() - 3 * 86_400_000).toISOString()).order('received_at', { ascending: false }).limit(500) : Promise.resolve({ data: [] }),
         supabase.rpc('client_devices', { p_client: clientId }),
-        supabase.from('device_reports').select('hostname, office, office_license').eq('client_id', clientId),
+        supabase.from('device_reports').select('hostname, office, office_license, reported_at, hardware').eq('client_id', clientId),
         ids.length ? supabase.from('service_acl_snapshots').select('generated_at, snapshot').in('service_id', ids).order('generated_at', { ascending: false }).limit(20) : Promise.resolve({ data: [] }),
         supabase.from('inventory_imports').select('id').eq('client_id', clientId).eq('type', 'managengine').limit(1),
       ]);
@@ -94,6 +101,9 @@ export function NetworkInventoryView() {
       setDevs((cd ?? []) as Dev[]);
       setOffice(new Map(((dr ?? []) as { hostname: string; office: string | null; office_license: { product?: string; state?: string } | null }[])
         .map(d => [d.hostname.toUpperCase(), [d.office_license?.product ?? d.office, d.office_license?.state].filter(Boolean).join(' · ')])));
+      setHealth(new Map(((dr ?? []) as { hostname: string; reported_at: string; hardware: { os_build?: string; last_boot?: string; disk_free_gb?: number; disk_total_gb?: number; antivirus?: string } | null }[]).map(d => [d.hostname.toUpperCase(),
+        deviceHealth({ last: d.reported_at, os_build: d.hardware?.os_build, last_boot: d.hardware?.last_boot,
+          disk_free_gb: d.hardware?.disk_free_gb, disk_total_gb: d.hardware?.disk_total_gb, antivirus: d.hardware?.antivirus ?? null })])));
       setHasMe(!!meImp?.length);
       // El reporte del NAS: el más nuevo que tenga usuarios con historial de conexiones (el del OMV)
       const s = ((snaps ?? []) as { generated_at: string; snapshot: { users?: (AclUser & { login_history?: unknown; active_sessions?: unknown })[]; shares?: AclShare[] | string } }[])
@@ -120,6 +130,7 @@ export function NetworkInventoryView() {
         port: portLabel(d.port), seen: d.last_seen, winUser: d.win_user ?? '',
         office: d.hostname ? office.get(d.hostname.toUpperCase()) ?? '' : '',
         savedNas: d.nas_saved ?? '', nasUsers: d.nas_users, sources: d.sources, flags: [], inNetwork: d.in_network, me: null, kind,
+        health: d.hostname ? health.get(d.hostname.toUpperCase()) ?? null : null, noAgent: false,
       };
       if (r.savedNas && r.nasUsers.length && !r.nasUsers.some(n => n.toLowerCase() === r.savedNas.toLowerCase().split('\\').pop()))
         r.flags.push(`guarda "${r.savedNas}" pero entra al NAS como ${r.nasUsers.join(', ')}`);
@@ -130,7 +141,9 @@ export function NetworkInventoryView() {
       // PC Windows = tiene agente, entra al NAS por SMB, o está en ManageEngine / Entra ID (y no es un servicio del catálogo)
       const isWindows = !kind && d.sources.some(x => x === 'agente' || x === 'nas' || x === 'entra' || x === 'manageengine');
       if (isWindows) r.me = d.managengine;
-      if (isWindows && r.inNetwork && !d.sources.includes('agente')) r.flags.push('PC sin agente');
+      // En la oficina sin agente: el router lo ve ahora o entra a las carpetas del NAS. No sabemos si tiene Windows
+      // al día, antivirus ni parches: es lo primero a resolver (instalar el agente de ManageEngine o revisar por qué no reporta)
+      if (isWindows && !d.sources.includes('agente') && (r.inNetwork || d.sources.includes('nas'))) r.noAgent = true;
       if (behindNat) { r.inNetwork = true; r.port = r.port || 'Wi-Fi del Google Wifi (NAT)'; }
       return r;
     });
@@ -152,9 +165,11 @@ export function NetworkInventoryView() {
       // Equipos de Entra ID que no tienen ManageEngine (aunque hoy no estén en la red)
       entraNoMe: devs.filter(d => d.entra && !d.managengine).map(d => d.name ?? d.device_key).sort(),
     };
-  }, [devs, office, acl, svcByIp, svcById]);
+  }, [devs, office, health, acl, svcByIp, svcById]);
 
-  const filtered = rows.filter(r => !onlyNoMe || r.me === false).filter(r => !q || [...r.ips, ...r.macs, r.name, r.winUser, r.kind, ...r.nasUsers].some(x => x.toLowerCase().includes(q.toLowerCase())));
+  const issue = (r: Row) => r.noAgent || (r.health?.level ?? 'ok') !== 'ok';
+  const noAgentRows = rows.filter(r => r.noAgent);
+  const filtered = rows.filter(r => !onlyNoMe || r.me === false).filter(r => !onlyIssues || issue(r)).filter(r => !q || [...r.ips, ...r.macs, r.name, r.winUser, r.kind, ...r.nasUsers].some(x => x.toLowerCase().includes(q.toLowerCase())));
   const aclAge = acl ? daysAgo(acl.at) : null;
 
   return (
@@ -172,6 +187,10 @@ export function NetworkInventoryView() {
         <label className="flex items-center gap-1.5 text-xs text-slate-600">
           <input type="checkbox" checked={onlyNoMe} onChange={e => setOnlyNoMe(e.target.checked)} />
           Solo PCs sin ManageEngine ({rows.filter(r => r.me === false).length})
+        </label>
+        <label className="flex items-center gap-1.5 text-xs text-slate-600">
+          <input type="checkbox" checked={onlyIssues} onChange={e => setOnlyIssues(e.target.checked)} />
+          Solo con problemas ({rows.filter(issue).length})
         </label>
         {!hasMe && <span className="text-xs text-slate-400">sin CSV de ManageEngine: cuenta solo las que tienen el device-report</span>}
         {aclAge !== null && aclAge > 7 && <span className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-full px-2 py-0.5">el reporte del NAS tiene {aclAge} días: volver a correrlo</span>}
@@ -193,6 +212,14 @@ export function NetworkInventoryView() {
               <p className="text-slate-700">{unusedNas.join(' · ')}</p>
             </div>
           )}
+        </div>
+      )}
+
+      {noAgentRows.length > 0 && (
+        <div className="bg-white border border-red-200 rounded-xl p-4 text-sm">
+          <p className="font-semibold text-red-700">En la oficina, sin agente ({noAgentRows.length})</p>
+          <p className="text-xs text-slate-500 mb-2">El NAS o el router los ven, pero no reportan: no sabemos si tienen Windows al día, antivirus ni parches. Solo para nosotros: el cliente no lo ve.</p>
+          <p className="text-slate-700 font-mono text-xs">{noAgentRows.map(r => `${r.name || r.ips[0] || r.key}${r.me ? ' (en ManageEngine: no corre el device-report)' : ''}`).join(' · ')}</p>
         </div>
       )}
 
@@ -225,6 +252,15 @@ export function NetworkInventoryView() {
                     <p className="text-[11px] text-slate-400">visto por: {r.sources.map(x => SOURCE_LABEL[x] ?? x).join(' · ')}</p>
                     {r.me === true && <p className="text-[11px] text-emerald-700">✓ ManageEngine</p>}
                     {r.me === false && <p className="text-[11px] text-red-600">✕ sin agente de ManageEngine</p>}
+                    {r.noAgent && <p className="text-[11px] font-medium text-red-600">● en la oficina, sin agente</p>}
+                    {r.health && (
+                      <div className="mt-0.5">
+                        {r.health.checks.filter(c => c.level !== 'ok').map(c => (
+                          <p key={c.key} className={`text-[11px] ${c.level === 'bad' ? 'text-red-600' : 'text-amber-700'}`}>● {c.label}: {c.text}</p>
+                        ))}
+                        {r.health.level === 'ok' && <p className="text-[11px] text-emerald-700">● al día</p>}
+                      </div>
+                    )}
                     {r.flags.map(f => <p key={f} className="text-[11px] text-amber-700">⚠ {f}</p>)}
                   </td>
                   <td className="px-3 py-2 text-slate-600">{r.port || <span className="text-slate-300">{r.inNetwork ? '—' : 'no está en la red'}</span>}
