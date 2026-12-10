@@ -1,7 +1,11 @@
 # BgInfo: fondo de pantalla con los datos del equipo
 
-`device-report.ps1` (2.2.0+) baja BgInfo de live.sysinternals.com y aplica `cenas.bgi` (esta carpeta) en cada
-corrida, con el usuario. Si `cenas.bgi` no existe, no hace nada.
+- **PCs:** `device-report.ps1` (2.2.0+) baja BgInfo de live.sysinternals.com y aplica `cenas.bgi` (esta carpeta)
+  en cada corrida, con el usuario.
+- **Servidores:** `system-health.ps1` (1.19.0+) corre como SYSTEM: deja BgInfo en `C:\ProgramData\CenasIT\bginfo` y
+  un acceso directo en el Inicio de todos los usuarios, que lo aplica en cada inicio de sesión (consola o RDP).
+
+Si `cenas.bgi` no existe todavía, ninguno de los dos hace nada.
 
 ## Armar `cenas.bgi` (una sola vez)
 
@@ -24,4 +28,4 @@ corrida, con el usuario. Si `cenas.bgi` no existe, no hace nada.
 4. **File → Save As…** → `cenas.bgi`, subirlo a esta carpeta y hacer merge a main.
 
 Un cliente puede tener su propio `.bgi`: subirlo con otro nombre y poner la URL en `$BGINFO_CONFIG_URL`
-del `device-report.config.ps1` de ese cliente. `$BGINFO = $false` lo apaga.
+del `device-report.config.ps1` (PCs) o del `config.ps1` (servidores) de ese cliente. `$BGINFO = $false` lo apaga.

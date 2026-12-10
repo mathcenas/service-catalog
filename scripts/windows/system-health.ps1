@@ -11,7 +11,7 @@
 . "$PSScriptRoot\config.ps1"
 [System.Net.WebRequest]::DefaultWebProxy = New-Object System.Net.WebProxy
 
-$SCRIPT_VERSION = "1.18.0"
+$SCRIPT_VERSION = "1.19.0"
 
 try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}
 $OutputEncoding = [System.Text.Encoding]::UTF8
@@ -1113,6 +1113,54 @@ if ($CHECK_RDP) {
 
 Invoke-KumaHealth -Status "up" -Msg "system-health OK"
 
+
+# ---------- Fondo de pantalla con los datos del equipo (BgInfo, 1.19.0) ----------
+# BgInfo (Sysinternals, Microsoft) dibuja sobre el fondo el nombre completo del equipo, el usuario, la IP y el
+# contacto de soporte (la misma configuración que las PCs: scripts/windows/bginfo/cenas.bgi). Esta tarea corre como
+# SYSTEM, que no puede cambiar el fondo de un usuario: deja BgInfo en C:\ProgramData\CenasIT\bginfo y un acceso
+# directo en el Inicio de todos los usuarios, que lo aplica en cada inicio de sesión (consola o RDP).
+# El programa se renueva cada 30 días y la configuración una vez por día. $BGINFO = $false en config.ps1 lo apaga
+# (y saca el acceso directo); $BGINFO_CONFIG_URL cambia la configuración para ese cliente.
+try {
+    $bgOn  = -not ((Get-Variable BGINFO -ValueOnly -ErrorAction SilentlyContinue) -eq $false)
+    $bgUrl = Get-Variable BGINFO_CONFIG_URL -ValueOnly -ErrorAction SilentlyContinue
+    if (-not $bgUrl) { $bgUrl = 'https://raw.githubusercontent.com/mathcenas/service-catalog/main/scripts/windows/bginfo/cenas.bgi' }
+    $bgDir = Join-Path $env:ProgramData 'CenasIT\bginfo'
+    $bgLnk = Join-Path $env:ProgramData 'Microsoft\Windows\Start Menu\Programs\StartUp\CenasIT datos del equipo.lnk'
+    if (-not $bgOn) {
+        Remove-Item $bgLnk -Force -ErrorAction SilentlyContinue
+    } else {
+        New-Item -ItemType Directory -Path $bgDir -Force | Out-Null
+        $bgName = if ([Environment]::Is64BitOperatingSystem) { 'Bginfo64.exe' } else { 'Bginfo.exe' }
+        $bgExe = Join-Path $bgDir $bgName
+        $bgCfg = Join-Path $bgDir 'cenas.bgi'
+        $stale = { param($f, $days) -not (Test-Path $f) -or (Get-Item $f).LastWriteTime -lt (Get-Date).AddDays(-$days) }
+        [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+        try {
+            if (& $stale $bgExe 30) {
+                Invoke-WebRequest -Uri "https://live.sysinternals.com/$bgName" -OutFile "$bgExe.tmp" -UseBasicParsing -TimeoutSec 60 -ErrorAction Stop
+                Move-Item "$bgExe.tmp" $bgExe -Force -ErrorAction Stop
+            }
+            if (& $stale $bgCfg 1) {
+                Invoke-WebRequest -Uri $bgUrl -OutFile "$bgCfg.tmp" -UseBasicParsing -TimeoutSec 30 -ErrorAction Stop
+                Move-Item "$bgCfg.tmp" $bgCfg -Force -ErrorAction Stop
+            }
+        } catch {
+            Remove-Item "$bgExe.tmp", "$bgCfg.tmp" -Force -ErrorAction SilentlyContinue
+            Write-Log "BgInfo: no se pudo bajar ($($_.Exception.Message))"
+        }
+        # El acceso directo se crea recién cuando están el programa y la configuración
+        if ((Test-Path $bgExe) -and (Test-Path $bgCfg) -and -not (Test-Path $bgLnk)) {
+            $sc = (New-Object -ComObject WScript.Shell).CreateShortcut($bgLnk)
+            $sc.TargetPath = $bgExe
+            $sc.Arguments = "`"$bgCfg`" /timer:0 /silent /nolicprompt"
+            $sc.WorkingDirectory = $bgDir
+            $sc.WindowStyle = 7
+            $sc.Save()
+            Write-Log "BgInfo: acceso directo creado en el Inicio de todos los usuarios"
+        }
+    }
+} catch { Write-Log "BgInfo: $($_.Exception.Message)" }
 
 # ---------- Red de seguridad del actualizador ----------
 # Si update-scripts.ps1 no corrió en 3 días (tarea programada borrada, deshabilitada o que falla)
