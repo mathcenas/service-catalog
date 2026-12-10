@@ -7,6 +7,7 @@ Scripts que se ejecutan **en el router** (Terminal de Winbox o SSH) y lo que cor
 | `setup.rsc` | Router (una vez) | Usuario `monitor` de solo lectura (REST) + syslog de seguridad hacia el VPS |
 | `net-topology-report.rsc` | Router (scheduler, cada 1 h) | Manda el router y sus vecinos (LLDP/CDP/MNDP) a la topología del portal |
 | `mk-network-report.rsc` | Router (scheduler, cada 1–8 h) | Redes LAN/WAN, IP pública, DDNS, túneles WireGuard e IPsec, vecinos LLDP (arma el mapa) y seguridad (1.3.0); ticket si un túnel se cae o el firewall no bloquea Internet |
+| `mk-config-backup.rsc` | Router (scheduler diario + semanal opcional) | Export de la config (sin contraseñas) al portal, con versiones y qué cambió; backup completo semanal a la nube de MikroTik (opcional) |
 | `mk-baseline.rsc` | Router (a mano, las veces que haga falta) | Aplica el **estándar Cenas** sin cortar servicio (ver abajo) |
 | `mk-uy-list.rsc` | Router (script `uy-list`, scheduler semanal) | Lista `pais-uy` con los rangos de IP de Uruguay para limitar la VPN PPTP |
 | `scripts/linux/mk-monitor.sh` | VPS (cron, cada 5 min) | Recursos, ping a un equipo interno, sesiones REST; alerta por cambios |
@@ -298,3 +299,19 @@ Solo funciona si los equipos usan al router como DNS; el "DNS seguro" de Chrome/
   /ip dns static add name=unifi address=IP_DEL_VPS
   ```
 - **Google Wifi / Nest Wifi**: no tiene API. Dejarlo en **modo bridge** detrás del MikroTik, así el MikroTik reparte las IP y ve todos los equipos (DHCP/ARP). En modo NAT quedan ocultos detrás del Google Wifi.
+
+## `mk-config-backup.rsc` — backup de la configuración
+
+Dos niveles, porque cubren cosas distintas:
+
+| | Cada cuánto | Qué es | Para qué |
+|---|---|---|---|
+| Export al portal | diario | `/export` en texto, **sin contraseñas** (RouterOS 7 las oculta) | historial de versiones (solo se guarda si cambió), "qué cambió" por sección, copiar la config a otro router aunque sea de otro modelo |
+| Backup en la nube de MikroTik | semanal, opcional | `/system backup cloud` completo y cifrado | restore completo si el router muere (usuarios, contraseñas, certificados, claves de VPN). MikroTik guarda **uno solo** por equipo |
+
+- La nube se activa por router completando `cloudPassword`. Esa contraseña va en el gestor de contraseñas
+  (una por router), nunca en el repo: sin ella el backup no se puede abrir.
+- El portal registra cada corrida como heartbeat `mk-backup` del servicio del router: **falla** si no se pudo
+  subir a la nube, **aviso** si el backup en la nube tiene más de 8 días.
+- Al portal no van contraseñas, claves privadas ni la clave de descarga del backup en la nube.
+- Instalación y schedulers: ver la cabecera del script. Requiere RouterOS 7.13+.
