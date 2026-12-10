@@ -1,7 +1,7 @@
 ﻿param([switch]$Console, [switch]$Apps)
 # =============================================================
 # device-report.ps1 — Inventario de equipo para Service Catalog
-# v2.1.8
+# v2.2.0
 #
 # ── Qué hace ─────────────────────────────────────────────────
 # Junta los datos del equipo y del usuario logueado y los manda
@@ -9,6 +9,8 @@
 #   Hostname, IP LAN, usuario Windows, usuario M365, usuario NAS,
 #   SO, Office/M365, Copilot, fabricante/modelo/serie, RAM, disco,
 #   licencia de Office/M365 en uso (2.1: producto, estado, cuenta).
+# 2.2.0: fondo de pantalla con los datos del equipo (BgInfo de Sysinternals): nombre completo, usuario, IP y
+#   el contacto de soporte. Se actualiza en cada corrida. $BGINFO = $false lo apaga.
 # 2.1.9: nombre completo de la PC (hardware.full_name); COMPUTERNAME corta en 15 caracteres.
 # 2.1.8: cuentas leídas de todos los campos de Office y de OneDrive.
 # 2.1.7: todas las cuentas con sesión en Office (email, tenant, empresa o personal).
@@ -41,7 +43,7 @@
 #   $NAS_HOSTNAME, $OFFICE_TRUSTED_PATHS, $CSV_DESTINO (opcional)
 # =============================================================
 
-$SCRIPT_VERSION = "2.1.9"
+$SCRIPT_VERSION = "2.2.0"
 
 # ╔══════════════════════════════════════════════════════════════╗
 # ║               CONFIGURAR POR CLIENTE                        ║
@@ -89,6 +91,12 @@ $APPS_MAP = [ordered]@{
     '^firefox$'           = 'Firefox'
     '^WhatsApp'           = 'WhatsApp'
 }
+
+# Fondo de pantalla con los datos del equipo (BgInfo de Sysinternals). Cuando el usuario llama a soporte, lee
+# en la pantalla el nombre del equipo y la IP. La configuración (qué se muestra y dónde) es un .bgi armado una vez
+# con BgInfo y guardado en el repo; un cliente puede tener el suyo cambiando la URL en device-report.config.ps1.
+$BGINFO            = $true
+$BGINFO_CONFIG_URL = "https://raw.githubusercontent.com/mathcenas/service-catalog/main/scripts/windows/bginfo/cenas.bgi"
 
 # ──────────────────────────────────────────────────────────────
 
@@ -578,3 +586,38 @@ if ($OFFICE_TRUSTED_PATHS.Count -gt 0) {
         Write-Host "[$hostname] Ubicaciones de confianza agregadas en Office." -ForegroundColor Cyan
     }
 }
+
+# ── Fondo de pantalla con los datos del equipo (BgInfo, 2.2.0) ─
+#
+# BgInfo (Sysinternals, Microsoft) dibuja sobre el fondo del usuario el nombre del equipo, la IP y el contacto de
+# soporte. Se baja de live.sysinternals.com (sitio oficial) a la carpeta del usuario, sin instalar nada ni pedir
+# permisos de administrador. El programa se renueva cada 30 días y la configuración (.bgi) una vez por día.
+# Si no hay .bgi publicado todavía, o no hay internet, no hace nada.
+function Update-BgInfo {
+    $dir = Join-Path $env:LOCALAPPDATA "CenasIT\bginfo"
+    New-Item -ItemType Directory -Path $dir -Force | Out-Null
+    $exeName = if ([Environment]::Is64BitOperatingSystem) { "Bginfo64.exe" } else { "Bginfo.exe" }
+    $exe = Join-Path $dir $exeName
+    $bgi = Join-Path $dir "cenas.bgi"
+    $stale = { param($f, $days) -not (Test-Path $f) -or (Get-Item $f).LastWriteTime -lt (Get-Date).AddDays(-$days) }
+    try {
+        [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+        if (& $stale $exe 30) {
+            Invoke-WebRequest -Uri "https://live.sysinternals.com/$exeName" -OutFile "$exe.tmp" -UseBasicParsing -TimeoutSec 60 -ErrorAction Stop
+            Move-Item "$exe.tmp" $exe -Force -ErrorAction Stop
+        }
+        if (& $stale $bgi 1) {
+            Invoke-WebRequest -Uri $BGINFO_CONFIG_URL -OutFile "$bgi.tmp" -UseBasicParsing -TimeoutSec 30 -ErrorAction Stop
+            Move-Item "$bgi.tmp" $bgi -Force -ErrorAction Stop
+        }
+    } catch {
+        Remove-Item "$exe.tmp", "$bgi.tmp" -Force -ErrorAction SilentlyContinue
+        if ($Console) { Write-Host "BgInfo: no se pudo bajar ($($_.Exception.Message))" -ForegroundColor Yellow }
+    }
+    if (-not (Test-Path $exe) -or -not (Test-Path $bgi)) { return }
+    # /timer:0 aplica sin mostrar la ventana; /nolicprompt acepta la licencia sin preguntar
+    $p = Start-Process -FilePath $exe -ArgumentList "`"$bgi`" /timer:0 /silent /nolicprompt" -WindowStyle Hidden -PassThru
+    if ($p -and -not $p.WaitForExit(60000)) { try { $p.Kill() } catch { } }
+    if ($Console) { Write-Host "BgInfo: fondo actualizado" -ForegroundColor Cyan }
+}
+if ($BGINFO -and -not $Apps) { Update-BgInfo }
