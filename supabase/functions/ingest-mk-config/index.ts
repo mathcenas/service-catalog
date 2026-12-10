@@ -19,6 +19,14 @@ function logical(text: string): string[] {
     .map(l => l.trimEnd()).filter(l => l && !/^# .*by RouterOS/.test(l));
 }
 
+// El export trae el código de los scripts del router (System → Scripts), y ahí van en texto plano el ingest
+// secret, la anon key, la contraseña de la nube o tokens de otros scripts. Antes de guardar se unen las líneas
+// cortadas (un valor puede quedar partido) y se tapan los valores de variables con nombre de clave.
+const SECRET_VAR = /(:(?:local|global)\s+\w*(?:secret|password|passwd|pass|anon|token|apikey|api_key|key)\w*\s+\\?")([^"\\]+)(\\?")/gi;
+function sanitize(text: string): string {
+  return text.replace(/\r/g, "").replace(/\\\n\s*/g, "").replace(SECRET_VAR, "$1***$3");
+}
+
 function diff(prev: string[], cur: string[]) {
   const count = (ls: string[]) => { const m = new Map<string, number>(); for (const l of ls) m.set(l, (m.get(l) ?? 0) + 1); return m; };
   const a = count(prev), b = count(cur);
@@ -59,7 +67,7 @@ Deno.serve(async (req: Request) => {
 
     // Llegaron todas: armar el export. Solo sigue quien logra borrar las partes de esta corrida (si dos partes
     // llegan a la vez, la otra encuentra ya borradas y no guarda una copia repetida).
-    const content = (got ?? []).map((g: { data: string }) => g.data).join("");
+    const content = sanitize((got ?? []).map((g: { data: string }) => g.data).join(""));
     const { data: taken } = await admin.from("router_config_parts").delete().eq("service_id", serviceId).eq("run", run).select("part");
     if ((taken ?? []).length < parts) return json({ success: true, duplicate: true });
     // Restos de corridas que quedaron por la mitad
