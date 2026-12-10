@@ -57,9 +57,13 @@ Deno.serve(async (req: Request) => {
     const { data: got } = await admin.from("router_config_parts").select("part, data").eq("service_id", serviceId).eq("run", run).order("part");
     if ((got ?? []).length < parts) return json({ success: true, waiting: parts - (got ?? []).length });
 
-    // Llegaron todas: armar el export y limpiar (también restos de corridas que quedaron por la mitad)
+    // Llegaron todas: armar el export. Solo sigue quien logra borrar las partes de esta corrida (si dos partes
+    // llegan a la vez, la otra encuentra ya borradas y no guarda una copia repetida).
     const content = (got ?? []).map((g: { data: string }) => g.data).join("");
-    await admin.from("router_config_parts").delete().eq("service_id", serviceId);
+    const { data: taken } = await admin.from("router_config_parts").delete().eq("service_id", serviceId).eq("run", run).select("part");
+    if ((taken ?? []).length < parts) return json({ success: true, duplicate: true });
+    // Restos de corridas que quedaron por la mitad
+    await admin.from("router_config_parts").delete().eq("service_id", serviceId).lt("received_at", new Date(Date.now() - 86_400_000).toISOString());
 
     const { data: last } = await admin.from("router_configs").select("content").eq("service_id", serviceId)
       .order("captured_at", { ascending: false }).limit(1).maybeSingle();
