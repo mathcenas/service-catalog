@@ -59,9 +59,13 @@ const issueSig = (list: string[]) => list.map(t => t.replace(/[\d.,]+/g, "#")).s
 // Equipos sin un system-health reciente: no se sabe si el problema sigue, así que su ticket de salud
 // no cuenta ese chequeo para cerrarse (que deje de reportar no es lo mismo que se haya arreglado)
 const healthUnknown = new Set<string>();
+// Equipos con un dato de Tailscale reciente (system-health o el control de kopia-report): su ticket de Tailscale
+// puede cerrarse aunque el equipo no mande system-health (ej. un NAS o una PC que solo corre kopia-report)
+const tailscaleKnown = new Set<string>();
 
 async function currentAlerts(): Promise<Alert[]> {
   healthUnknown.clear();
+  tailscaleKnown.clear();
   const { data: services } = await supabase
     .from("services")
     .select("id, name, business_name, client_id, user_id, status, operational_status, telemetry_enabled, last_backup_at, backup_max_age_hours, site_id, critical, specifications")
@@ -285,6 +289,7 @@ async function tailscaleAlerts(monitored: any[], lastHealth: Record<string, any>
     }
     const { data: ping } = await supabase.from("service_heartbeats").select("status, message, received_at")
       .eq("service_id", s.id).eq("source", "tailscale").order("received_at", { ascending: false }).limit(1).maybeSingle();
+    if (ts || (ping && hoursSince(ping.received_at) < 26)) tailscaleKnown.add(s.id);
     if (ping && hoursSince(ping.received_at) < 26 && ping.status === "failed") {
       issues.push(`${ping.message ?? "Sin conectividad Tailscale"} (control de Kopia del ${fmtUY(ping.received_at)}): los backups a la nube no salen`);
     }
@@ -496,7 +501,9 @@ Deno.serve(async (req) => {
   // Alertas que ya no están: cerrar después de CLEAR_CHECKS_TO_RESOLVE chequeos seguidos
   for (const row of openRows ?? []) {
     if (byKey.has(row.alert_key)) continue;
-    if (row.kind === "health" && healthUnknown.has(row.service_id)) continue;   // sin reporte: sigue abierta tal cual
+    // Sin reporte: sigue abierta tal cual. Tailscale se mira con su propio dato (system-health o el de kopia-report)
+    if (String(row.alert_key).startsWith("tailscale:") ? !tailscaleKnown.has(row.service_id)
+      : row.kind === "health" && healthUnknown.has(row.service_id)) continue;
     const clear = (row.clear_count ?? 0) + 1;
     if (clear < CLEAR_CHECKS_TO_RESOLVE) {
       await supabase.from("alert_tickets").update({ clear_count: clear }).eq("id", row.id);
