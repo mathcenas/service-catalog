@@ -8,6 +8,7 @@ Scripts que se ejecutan **en el router** (Terminal de Winbox o SSH) y lo que cor
 | `net-topology-report.rsc` | Router (scheduler, cada 1 h) | Manda el router y sus vecinos (LLDP/CDP/MNDP) a la topología del portal |
 | `mk-network-report.rsc` | Router (scheduler, cada 1–8 h) | Redes LAN/WAN, IP pública, DDNS, túneles WireGuard e IPsec, vecinos LLDP (arma el mapa) y seguridad (1.3.0); ticket si un túnel se cae o el firewall no bloquea Internet |
 | `mk-config-backup.rsc` | Router (scheduler diario + semanal opcional) | Export de la config (sin contraseñas) al portal, con versiones y qué cambió; backup completo semanal a la nube de MikroTik (opcional) |
+| `mk-switch-watch.rsc` | Router (scheduler cada 1 min) | Switches capa 2 por equipos testigo, enlace de puertos del router y equipos sueltos → push a Uptime Kuma (sin abrir NAT) |
 | `mk-baseline.rsc` | Router (a mano, las veces que haga falta) | Aplica el **estándar Cenas** sin cortar servicio (ver abajo) |
 | `mk-uy-list.rsc` | Router (script `uy-list`, scheduler semanal) | Lista `pais-uy` con los rangos de IP de Uruguay para limitar la VPN PPTP |
 | `scripts/linux/mk-monitor.sh` | VPS (cron, cada 5 min) | Recursos, ping a un equipo interno, sesiones REST; alerta por cambios |
