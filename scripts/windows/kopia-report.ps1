@@ -27,7 +27,7 @@ if ($ServiceId)    { $SERVICE_ID    = $ServiceId }
 if ($IngestSecret) { $INGEST_SECRET = $IngestSecret }
 [System.Net.WebRequest]::DefaultWebProxy = New-Object System.Net.WebProxy
 
-$SCRIPT_VERSION = "1.5.0"
+$SCRIPT_VERSION = "1.5.1"
 
 try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}
 $OutputEncoding = [System.Text.Encoding]::UTF8
@@ -37,6 +37,11 @@ $OutputEncoding = [System.Text.Encoding]::UTF8
 function Parse-KopiaDate([string]$s) {
     if (-not $s) { return $null }
     $ic   = [System.Globalization.CultureInfo]::InvariantCulture
+    # 1.5.1: con "Z" al final la hora es UTC. ParseExact con ese formato la devolvía sin zona y después
+    # ToUniversalTime() le sumaba 3 horas (el snapshot de las 19:00 figuraba a las 22:00).
+    if ($s -match 'Z$') {
+        try { return [datetime]::Parse($s, $ic, [System.Globalization.DateTimeStyles]::AdjustToUniversal -bor [System.Globalization.DateTimeStyles]::AssumeUniversal) } catch {}
+    }
     $fmts = @(
         "MM/dd/yyyy HH:mm:ss",
         "yyyy-MM-ddTHH:mm:ssZ",

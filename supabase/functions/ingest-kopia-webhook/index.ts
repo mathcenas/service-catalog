@@ -84,9 +84,13 @@ Deno.serve(async (req: Request) => {
     let hostname = "";
     let sourcePath = "";
 
+    // Kopia puede mandar su plantilla de texto ("Path: …  Status: fatal …") con Content-Type JSON: si no se
+    // puede leer como JSON se trata como texto (antes quedaba "success" aunque el snapshot hubiera fallado).
+    let parsedJson = false;
     if (contentType.includes("application/json")) {
       try {
         const body = JSON.parse(rawBody);
+        parsedJson = true;
         const kopiaStatus: string = body.status || body.eventType || "";
         status = kopiaStatus.toUpperCase().includes("SUCCESS") ? "success"
           : kopiaStatus.toUpperCase().includes("FAIL") ? "failed" : "warning";
@@ -108,11 +112,14 @@ Deno.serve(async (req: Request) => {
       } catch { /* fallthrough to HTML */ }
     }
 
-    if (!contentType.includes("application/json") || !sourcePath) {
+    if (!parsedJson || !sourcePath) {
       // Plain text or HTML fallback — parse what we can
       const lower = rawBody.toLowerCase();
-      if (!contentType.includes("application/json")) {
-        if (lower.includes("fail") || lower.includes("error") || lower.includes("fallido")) status = "failed";
+      if (!parsedJson) {
+        // La línea "Status:" de la plantilla de Kopia manda: success / fatal / failed / canceled…
+        const st = rawBody.match(/status:\s*([a-z]+)/i)?.[1]?.toLowerCase();
+        if (st) status = st === "success" ? "success" : /fatal|fail|error/.test(st) ? "failed" : "warning";
+        else if (lower.includes("fail") || lower.includes("error") || lower.includes("fallido")) status = "failed";
         else if (lower.includes("warn") || lower.includes("advertenc")) status = "warning";
       }
 
