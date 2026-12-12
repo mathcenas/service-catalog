@@ -58,7 +58,7 @@ if (-not $env:SC_VEEAM_RELAUNCHED) {
 
 $_scriptDir = if ($PSScriptRoot) { $PSScriptRoot } else { Split-Path -Parent $MyInvocation.MyCommand.Path }
 . "$_scriptDir\config.ps1"
-$SCRIPT_VERSION = "1.1.3"
+$SCRIPT_VERSION = "1.2.0"
 # Agregar TLS 1.2 sin quitar los protocolos ya habilitados: dejar solo TLS 1.2 puede romper la
 # inicialización SSL del módulo de Veeam 13 ("SSslOptions threw an exception").
 [System.Net.ServicePointManager]::SecurityProtocol = [System.Net.ServicePointManager]::SecurityProtocol -bor [System.Net.SecurityProtocolType]::Tls12
@@ -110,6 +110,15 @@ $headers = @{
     "X-Ingest-Secret" = $BackupIngestSecret
 }
 
+# 1.2.0: trabajos que van a otro servicio (ej. el respaldo de la NAS al servicio de la NAS).
+# $VEEAM_JOB_SERVICES en config.ps1: Match = texto o regex del nombre del trabajo en Veeam.
+$JobRoutes = @()
+if (Get-Variable VEEAM_JOB_SERVICES -ErrorAction SilentlyContinue) { $JobRoutes = @($VEEAM_JOB_SERVICES | Where-Object { $_.Match -and $_.ServiceId -and $_.IngestSecret }) }
+function Get-JobRoute($name) {
+    foreach ($r in $JobRoutes) { if ($name -match $r.Match) { return $r } }
+    return $null
+}
+
 # ---------- Paso 1: registrar cada job individualmente (sin email) ----------
 $summaryLines  = @()
 $globalStatus  = "success"
@@ -145,8 +154,13 @@ foreach ($session in $sessions) {
         dur    = [math]::Round($durationSecs / 60, 1)
     }
 
+    $route   = Get-JobRoute $session.JobName
+    $jobSvc  = if ($route) { $route.ServiceId } else { $BackupServiceId }
+    $jobHdrs = $headers.Clone()
+    if ($route) { $jobHdrs["X-Ingest-Secret"] = $route.IngestSecret }
+
     $body = @{
-        service_id       = $BackupServiceId
+        service_id       = $jobSvc
         job_name         = $jobName
         status           = $status
         size_bytes       = $sizeBytes
@@ -158,8 +172,8 @@ foreach ($session in $sessions) {
     } | ConvertTo-Json
 
     try {
-        Invoke-RestMethod -Uri $INGEST_URL -Method POST -Headers $headers -Body ([Text.Encoding]::UTF8.GetBytes($body)) | Out-Null
-        Write-Log "✅ $jobName → $status | $([math]::Round($sizeBytes/1GB,2)) GB | $([math]::Round($durationSecs/60,1)) min"
+        Invoke-RestMethod -Uri $INGEST_URL -Method POST -Headers $jobHdrs -Body ([Text.Encoding]::UTF8.GetBytes($body)) | Out-Null
+        Write-Log "✅ $jobName → $status$(if ($route) { " [→ $($route.Name)]" }) | $([math]::Round($sizeBytes/1GB,2)) GB | $([math]::Round($durationSecs/60,1)) min"
         Invoke-Kuma -Status "up" -Msg "veeam $jobName OK"
     } catch {
         Write-Log "❌ $jobName Error: $($_.Exception.Message)"

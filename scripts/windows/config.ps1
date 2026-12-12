@@ -36,6 +36,11 @@ $VEEAM_LOOKBACK_HOURS = 25
 #   $VEEAM_INGEST_SECRET = $SMB_INGEST_SECRET
 $VEEAM_SERVICE_ID    = ""
 $VEEAM_INGEST_SECRET = ""
+# 1.2.0: trabajos de Veeam que van a OTRO servicio (el resto va a $VEEAM_SERVICE_ID / $SERVICE_ID).
+# Match = parte del nombre del trabajo en Veeam (regex, sin distinguir mayúsculas)
+# $VEEAM_JOB_SERVICES = @(
+#     @{ Name = "NAS"; Match = "NAS"; ServiceId = "UUID-DEL-SERVICIO-NAS"; IngestSecret = "INGEST_SECRET_DE_LA_NAS" }
+# )
 
 # IP privada de Tailscale del servidor de destino (cloud del cliente)
 # Si se configura, kopia-report.ps1 verifica conectividad antes de reportar
