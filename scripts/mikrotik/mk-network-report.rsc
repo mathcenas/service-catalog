@@ -1,5 +1,5 @@
 # ==============================================================
-# mk-network-report.rsc  v1.4.2
+# mk-network-report.rsc  v1.4.4
 # Manda al portal Cenas IT cómo está armada la red del router:
 #   - redes LAN, WAN e IP pública (PPPoE / DHCP / IP Cloud)
 #   - nombre DDNS de IP Cloud
@@ -48,7 +48,7 @@
 :local wgDownMinutes 5
 # ─────────────────────────────────────────────────────────────
 
-:local scriptVersion "1.4.3"
+:local scriptVersion "1.4.4"
 :local issues [:toarray ""]
 
 # ── Redes (LAN / WAN) ─────────────────────────────────────────
@@ -317,19 +317,27 @@
 :do { :set pppSecrets [:len [/ppp/secret/find where disabled=no]] } on-error={}
 
 # Regla que descarta lo que entra de Internet: un drop de input sin protocolo, puerto ni origen, por
-# lista/interfaz (WAN, !LAN, pppoe…) o que corta todo. Se lee la regla entera como texto (como la muestra
+# lista/interfaz (WAN, !LAN, pppoe…) o que corta todo. 1.4.4: también cuenta la que descarta solo las conexiones
+# nuevas ("connection-state=new", ej. "Bloquea Accesos desde la WAN" con connection-nat-state=!dstnat): las
+# respuestas pasan igual y lo que no se aceptó antes queda afuera. Se lee la regla entera como texto (como la muestra
 # "get"): en algunas versiones los filtros por campo ("find where in-interface-list=…", "disabled=no")
 # no encuentran la regla aunque esté.
 :local dropWan false
 :foreach r in=[/ip/firewall/filter/find where chain=input action=drop] do={
   :local fAll ""
   :do { :set fAll [:tostr [/ip/firewall/filter/get $r]] } on-error={}
-  :if ($fAll != "" && !($fAll~"disabled=(true|yes)") && !($fAll~"protocol=") && !($fAll~"dst-port=") && !($fAll~"src-address") && !($fAll~"connection-state=")) do={
+  :if ($fAll != "" && !($fAll~"disabled=(true|yes)") && !($fAll~"protocol=") && !($fAll~"dst-port=") && !($fAll~"src-address") && (!($fAll~"connection-state=") || $fAll~"connection-state=new(;|\$)")) do={
     :set dropWan true
   }
 }
 :local wanList ([:len [/interface/list/member/find where list="WAN"]] > 0)
-:local pptpBrute ([:len [/ip/firewall/filter/find where chain=input action=drop disabled=no src-address-list="pptp-block"]] > 0)
+:local pptpBrute false
+# 1.4.4: leída como texto, igual que la regla de arriba (el filtro por campo no la encontraba en algunas versiones)
+:foreach r in=[/ip/firewall/filter/find where chain=input action=drop] do={
+  :local fAll ""
+  :do { :set fAll [:tostr [/ip/firewall/filter/get $r]] } on-error={}
+  :if ($fAll~"src-address-list=pptp-block" && !($fAll~"disabled=(true|yes)")) do={ :set pptpBrute true }
+}
 :local blockedIps [:len [/ip/firewall/address-list/find where list="pptp-block"]]
 :local uyRanges [:len [/ip/firewall/address-list/find where list="pais-uy"]]
 
