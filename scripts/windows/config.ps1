@@ -29,6 +29,9 @@ $SMB_PATH          = ""   # Ruta local de la carpeta compartida, ej: C:\Comparti
 # Ventana de busqueda para veeam-agent-report.ps1
 # Diario: 25  |  Semanal: 170  (7 dias + 2 hs de margen)
 $VEEAM_LOOKBACK_HOURS = 25
+# veeam-agent-report 1.2.0: carpeta destino del Agent (local o compartida) para informar el tamaño
+# de cada respaldo. Vacío = tamaño 0 (el evento de Windows no lo trae). Ej: "\\SERVER-CARRAL\BackupsDGI"
+$VEEAM_AGENT_BACKUP_DIR = ""
 
 # Servicio al que reportan veeam-report.ps1 y veeam-agent-report.ps1 (vacio = $SERVICE_ID).
 # Para que los backups de Veeam figuren en el servicio de la carpeta compartida:
