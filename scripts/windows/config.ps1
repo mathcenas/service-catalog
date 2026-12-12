@@ -23,6 +23,8 @@ $SMB_INGEST_SECRET = ""   # Ingest secret del servicio SMB (Settings del servici
 $EXTRA_HEALTH_SERVICES = @()
 $SMB_KUMA_PUSH_URL = ""   # Push monitor de Kuma para el share (distinto al del server)
 $SMB_PATH          = ""   # Ruta local de la carpeta compartida, ej: C:\Compartidos\Ventas
+# 1.2.0: varias carpetas en el mismo reporte (si se completa, $SMB_PATH no hace falta)
+#$SMB_PATHS        = @("\\localhost\Clientes", "\\localhost\Contabilidad", "D:\Escaneos")
 
 # Ventana de busqueda para veeam-agent-report.ps1
 # Diario: 25  |  Semanal: 170  (7 dias + 2 hs de margen)

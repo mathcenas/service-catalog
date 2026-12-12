@@ -18,6 +18,10 @@
 #   $SMB_KUMA_PUSH_URL — Push monitor de Kuma para el share
 #   $SMB_PATH          — Ruta local de la carpeta, ej: C:\Compartidos\Ventas
 #                        o ruta UNC local: \\localhost\Ventas
+#   $SMB_PATHS         — (1.2.0, opcional) varias carpetas en el mismo reporte, ej:
+#                        $SMB_PATHS = @("\\localhost\Clientes", "\\localhost\Contabilidad", "D:\Escaneos")
+#                        Cada hora revisa todas: falla si alguna no se puede abrir, aviso si alguna está
+#                        vacía o con poco disco. Si se completa, $SMB_PATH no hace falta.
 #
 # Carpeta de OTRO equipo (unidad de red Z: o \\nas\share):
 #   Solo hace el health check (heartbeat del servicio del NAS). El ACL NO se
@@ -33,7 +37,7 @@ param([switch]$AclOnly)
 . "$PSScriptRoot\config.ps1"
 [System.Net.WebRequest]::DefaultWebProxy = New-Object System.Net.WebProxy
 
-$SCRIPT_VERSION = "1.1.2"
+$SCRIPT_VERSION = "1.2.0"
 
 if (-not (Get-Command Invoke-Kuma -ErrorAction SilentlyContinue)) {
     function Invoke-Kuma { param([string]$Status, [string]$Msg) }
@@ -82,6 +86,12 @@ $headersAcl = @{
 
 Write-Log "=== inicio smb-check | HOST=$env:COMPUTERNAME | AclOnly=$AclOnly ==="
 
+# 1.2.0: varias carpetas ($SMB_PATHS) o una sola ($SMB_PATH, como antes)
+$SmbPaths = @()
+if (Get-Variable SMB_PATHS -ErrorAction SilentlyContinue) { $SmbPaths = @($SMB_PATHS | Where-Object { $_ }) }
+if (-not $SmbPaths.Count -and $SMB_PATH) { $SmbPaths = @($SMB_PATH) }
+if (-not $SMB_PATH -and $SmbPaths.Count) { $SMB_PATH = $SmbPaths[0] }
+
 # ¿La carpeta es de otro equipo? (unidad de red mapeada o UNC a otro host)
 $SmbRemoteRoot = $null
 if ($SMB_PATH) {
@@ -112,8 +122,8 @@ if ($SmbRemoteRoot) { Write-Log "Carpeta remota: $SmbRemoteRoot — solo health 
 # ==============================================================
 if (-not $AclOnly) {
 
-    if (-not $SMB_PATH) {
-        Write-Log "ERROR: SMB_PATH no configurado en config.ps1"
+    if (-not $SmbPaths.Count) {
+        Write-Log "ERROR: SMB_PATH / SMB_PATHS no configurado en config.ps1"
         exit 1
     }
 
@@ -124,7 +134,7 @@ if (-not $AclOnly) {
             status     = $status
             message    = $message
             payload    = $payload
-        } | ConvertTo-Json -Compress -Depth 5
+        } | ConvertTo-Json -Compress -Depth 6
         try {
             Invoke-RestMethod -Uri $HEARTBEAT_URL -Method POST -Headers $headersHeartbeat -Body ([Text.Encoding]::UTF8.GetBytes($body)) -ErrorAction Stop | Out-Null
             Write-Log "Heartbeat: $status — $message"
@@ -134,26 +144,27 @@ if (-not $AclOnly) {
         Invoke-SmbKuma -Status $(if ($status -eq 'error') { 'down' } elseif ($status -eq 'warning') { 'warn' } else { 'up' }) -Msg $message
     }
 
-    if (-not (Test-Path $SMB_PATH)) {
-        Write-Log "ERROR: ruta no encontrada: $SMB_PATH"
-        Send-Heartbeat "error" "Ruta no encontrada: $SMB_PATH" @{ path = $SMB_PATH; script_version = $SCRIPT_VERSION }
-        exit 1
-    }
-
-    try {
-        $items     = Get-ChildItem -Path $SMB_PATH -ErrorAction Stop
-        $itemCount = $items.Count
-        $latest    = $items | Sort-Object LastWriteTime -Descending | Select-Object -First 1
-        $latestName = if ($latest) { $latest.Name } else { "(vacío)" }
-        $latestDate = if ($latest) { $latest.LastWriteTime } else { $null }
-        $ageHours   = if ($latestDate) { [math]::Round(((Get-Date) - $latestDate).TotalHours, 1) } else { $null }
-
+    # Revisa una carpeta: se puede abrir, cuántos elementos tiene, el último modificado y el disco libre
+    function Test-SmbFolder([string]$path) {
+        $r = @{ path = $path; status = "ok"; issues = @(); item_count = $null; latest_item = $null; latest_date = $null; age_hours = $null; free_gb = $null; error = $null }
+        if (-not (Test-Path $path)) { $r.status = "error"; $r.issues += "no se encuentra"; $r.error = "Ruta no encontrada"; return $r }
+        try {
+            $items = @(Get-ChildItem -Path $path -ErrorAction Stop)
+            $r.item_count = $items.Count
+            $latest = $items | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+            $r.latest_item = if ($latest) { $latest.Name } else { "(vacío)" }
+            if ($latest) {
+                $r.latest_date = $latest.LastWriteTime.ToString("yyyy-MM-ddTHH:mm:ss")
+                $r.age_hours = [math]::Round(((Get-Date) - $latest.LastWriteTime).TotalHours, 1)
+            }
+        } catch {
+            $r.status = "error"; $r.issues += "no se puede abrir"; $r.error = $_.Exception.Message; return $r
+        }
         # Espacio libre: con \\localhost\Share se busca la carpeta real del share;
         # con una ruta de otro equipo no se puede saber desde acá (queda vacío)
-        $freeGB = $null
         try {
-            $localPath = $SMB_PATH
-            if ($SMB_PATH -match '^\\\\([^\\]+)\\([^\\]+)') {
+            $localPath = $path
+            if ($path -match '^\\\\([^\\]+)\\([^\\]+)') {
                 $localPath = $null
                 if ($Matches[1] -in @('localhost', '127.0.0.1', '.', $env:COMPUTERNAME)) {
                     $sh = Get-SmbShare -Name $Matches[2] -ErrorAction SilentlyContinue
@@ -162,42 +173,46 @@ if (-not $AclOnly) {
             }
             if ($localPath -and $localPath -match '^([A-Za-z]):') {
                 $disk = Get-PSDrive -Name $Matches[1] -ErrorAction SilentlyContinue
-                if ($disk -and $disk.Free) { $freeGB = [math]::Round($disk.Free / 1GB, 2) }
+                if ($disk -and $disk.Free) { $r.free_gb = [math]::Round($disk.Free / 1GB, 2) }
             }
         } catch {}
+        if ($r.item_count -eq 0) { $r.status = "warning"; $r.issues += "vacía" }
+        if ($r.free_gb -ne $null -and $r.free_gb -lt 1) { $r.status = "warning"; $r.issues += "espacio libre bajo: $($r.free_gb) GB" }
+        return $r
+    }
 
-        $status = "ok"
-        $issues = @()
-        if ($itemCount -eq 0) { $status = "warning"; $issues += "Carpeta vacía" }
-        if ($freeGB -ne $null -and $freeGB -lt 1) {
-            $status = if ($status -eq "ok") { "warning" } else { $status }
-            $issues += "Espacio libre bajo: ${freeGB} GB"
-        }
+    $results = @()
+    foreach ($pth in $SmbPaths) {
+        $res = Test-SmbFolder $pth
+        Write-Log "Path: $pth | $($res.status) | Items: $($res.item_count) | Último: $($res.latest_item) | Libre: $($res.free_gb) GB$(if ($res.error) { " | $($res.error)" })"
+        $results += $res
+    }
+    $bad  = @($results | Where-Object { $_.status -eq "error" })
+    $warn = @($results | Where-Object { $_.status -eq "warning" })
+    $status = if ($bad.Count) { "error" } elseif ($warn.Count) { "warning" } else { "ok" }
+    $label = { param($x) ($x.path -replace '^\\\\[^\\]+\\', '') }
+    if ($SmbPaths.Count -eq 1) {
+        $r0 = $results[0]
+        $message = if ($r0.status -eq "error") { "Error en $($r0.path): $($r0.error)" }
+            elseif ($r0.issues.Count) { ($r0.issues | ForEach-Object { if ($_ -eq "vacía") { "Carpeta vacía" } else { $_.Substring(0,1).ToUpper() + $_.Substring(1) } }) -join " | " }
+            else { "Share OK — $($r0.item_count) elementos | Último: $($r0.latest_item)$(if ($r0.age_hours -ne $null) { " ($($r0.age_hours)h)" })" }
+    } else {
+        $okN = @($results | Where-Object { $_.status -eq "ok" }).Count
+        $problems = @($bad + $warn | ForEach-Object { "$(& $label $_): $($_.issues -join ', ')" })
+        $message = if ($problems.Count) { "$okN/$($results.Count) carpetas OK · " + ($problems -join " · ") } else { "$($results.Count) carpetas OK" }
+    }
 
-        $message = if ($issues.Count -gt 0) { $issues -join " | " } else {
-            "Share OK — $itemCount elementos | Último: $latestName$(if ($ageHours -ne $null) { " (${ageHours}h)" })"
-        }
-
-        Write-Log "Path: $SMB_PATH | Items: $itemCount | Último: $latestName | Libre: ${freeGB} GB"
-
-        Send-Heartbeat $status $message @{
-            path           = $SMB_PATH
-            item_count     = $itemCount
-            latest_item    = $latestName
-            latest_date    = if ($latestDate) { $latestDate.ToString("yyyy-MM-ddTHH:mm:ss") } else { $null }
-            age_hours      = $ageHours
-            free_gb        = $freeGB
-            script_version = $SCRIPT_VERSION
-        }
-
-    } catch {
-        Write-Log "ERROR al leer $SMB_PATH : $_"
-        Send-Heartbeat "error" "Error al leer la carpeta: $($_.Exception.Message)" @{
-            path           = $SMB_PATH
-            error          = $_.Exception.Message
-            script_version = $SCRIPT_VERSION
-        }
-        exit 1
+    # Los campos de antes (path, item_count…) son los de la primera carpeta; "shares" trae todas
+    $first = $results[0]
+    Send-Heartbeat $status $message @{
+        path           = $first.path
+        item_count     = $first.item_count
+        latest_item    = $first.latest_item
+        latest_date    = $first.latest_date
+        age_hours      = $first.age_hours
+        free_gb        = $first.free_gb
+        shares         = @($results | ForEach-Object { @{ path = $_.path; status = $_.status; issues = ($_.issues -join ', '); item_count = $_.item_count; latest_item = $_.latest_item; latest_date = $_.latest_date; age_hours = $_.age_hours; free_gb = $_.free_gb; error = $_.error } })
+        script_version = $SCRIPT_VERSION
     }
 }
 
