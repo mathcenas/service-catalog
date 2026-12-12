@@ -1,5 +1,6 @@
 import { useState, useEffect, useMemo, createContext, useContext } from 'react';
 import { netwatchDown, type RouterSecurity } from '../lib/routerBaseline';
+import { routerVpn, type NetPayload } from '../lib/routerVpn';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import {
   Server, Globe, Calendar, Clock, Shield, CheckCircle2,
@@ -1756,6 +1757,55 @@ function VpnTunnelStatus({ vpn, net, checks }: { vpn: VpnSpec; net: ServiceHeart
   );
 }
 
+// VPN del router (mk-network-report): cada sede remota con el túnel que está en uso (WireGuard o IPsec) y el
+// que queda de respaldo, y cuántos equipos tienen acceso remoto por WireGuard. Sale del último reporte.
+function RouterVpnSummary({ serviceId, net }: { serviceId: string; net: ServiceHeartbeat[] }) {
+  const hb = net.find(h => {
+    if (h.service_id !== serviceId) return false;
+    const pl = h.payload as NetPayload | null;
+    return !!(pl?.wireguard?.length || pl?.ipsec_policies?.length);
+  });
+  if (!hb) return null;
+  const pl = hb.payload as NetPayload & { report_interval_s?: number };
+  const { links, remote } = routerVpn(pl);
+  if (!links.length && !remote.total) return null;
+  const everyH = (Number(pl.report_interval_s) || 8 * 3600) / 3600;
+  const staleH = Math.round((Date.now() - new Date(hb.received_at).getTime()) / 3_600_000);
+  const stale = staleH > Math.max(3, everyH * 1.5);
+  const kind = (k: 'wireguard' | 'ipsec') => k === 'wireguard' ? 'WireGuard' : 'IPsec';
+  return (
+    <div className="mt-3 space-y-1">
+      <p className="text-[11px] font-medium text-gray-500 dark:text-gray-400">VPN entre sedes</p>
+      {links.map(l => {
+        const generic = !l.name || /^ipsec$/i.test(l.name);
+        const backup = l.inUse === 'wireguard' && l.ipsec ? 'IPsec de respaldo'
+          : l.inUse === 'ipsec' && l.wg ? `WireGuard de respaldo${l.wg.up ? '' : ' (sin conexión)'}` : null;
+        const color = stale || !l.inUse ? 'bg-gray-300 dark:bg-gray-600' : l.ok ? 'bg-emerald-500' : 'bg-red-500';
+        const text = !l.inUse ? 'sin túnel activo'
+          : l.ok ? `conectada por ${kind(l.inUse)}` : `sin conexión (${kind(l.inUse)})`;
+        return (
+          <div key={l.network} className="flex items-start gap-2 text-xs text-gray-600 dark:text-gray-400">
+            <span className={`mt-1 w-2 h-2 rounded-full shrink-0 ${color}`} />
+            <span className="min-w-0">
+              <span className="text-gray-800 dark:text-gray-200">{generic ? l.network : l.name}</span>
+              {!generic && <span className="font-mono text-[10px] text-gray-400"> {l.network}</span>}
+              <span> · {text}</span>
+              {backup && <span className="text-gray-400"> · {backup}</span>}
+            </span>
+          </div>
+        );
+      })}
+      {remote.total > 0 && (
+        <div className="flex items-center gap-2 text-xs text-gray-600 dark:text-gray-400">
+          <span className={`w-2 h-2 rounded-full shrink-0 ${remote.connected ? 'bg-emerald-500' : 'bg-gray-300 dark:bg-gray-600'}`} />
+          <span>Acceso remoto por WireGuard: {remote.total} {remote.total === 1 ? 'equipo' : 'equipos'}{remote.connected ? ` · ${remote.connected} conectado${remote.connected === 1 ? '' : 's'} ahora` : ''}</span>
+        </div>
+      )}
+      <div className="text-[11px] text-gray-400">{stale ? `Sin actualizar (último dato hace ${staleH} h)` : `Revisado ${formatTimeAgo(hb.received_at)}`}</div>
+    </div>
+  );
+}
+
 // Seguridad del router (mk-network-report 1.3.0+): un resumen para el cliente, sin detalles técnicos
 function RouterSecuritySummary({ serviceId, net }: { serviceId: string; net: ServiceHeartbeat[] }) {
   const hb = net.find(h => h.service_id === serviceId && (h.payload as Record<string, unknown> | null)?.security);
@@ -1879,6 +1929,7 @@ function ServiceCard({ service, typeName, projectName, expanded, onToggle, heart
 
         {service.specifications?.vpn && <VpnTunnelStatus vpn={service.specifications.vpn as VpnSpec} net={netHeartbeats} checks={vpnChecks} />}
         <RouterSecuritySummary serviceId={service.id} net={netHeartbeats} />
+        <RouterVpnSummary serviceId={service.id} net={netHeartbeats} />
 
         {service.last_backup_at && (
           <div className="flex items-center gap-2 mt-3">
