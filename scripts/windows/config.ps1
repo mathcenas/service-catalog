@@ -37,9 +37,11 @@ $VEEAM_LOOKBACK_HOURS = 25
 $VEEAM_SERVICE_ID    = ""
 $VEEAM_INGEST_SECRET = ""
 # 1.2.0: trabajos de Veeam que van a OTRO servicio (el resto va a $VEEAM_SERVICE_ID / $SERVICE_ID).
-# Match = parte del nombre del trabajo en Veeam (regex, sin distinguir mayúsculas)
+#   Match  = parte del nombre del trabajo en Veeam (regex) → el trabajo entero va a ese servicio
+#   Object = (1.3.0) parte del nombre de un objeto del trabajo → se informa por objeto
+#            (ej. un trabajo con \\NAS\intercambio y \\Servidor\memory: la NAS a su servicio, memory al por defecto)
 # $VEEAM_JOB_SERVICES = @(
-#     @{ Name = "NAS"; Match = "NAS"; ServiceId = "UUID-DEL-SERVICIO-NAS"; IngestSecret = "INGEST_SECRET_DE_LA_NAS" }
+#     @{ Name = "NAS"; Object = "\\NAS\"; ServiceId = "UUID-DEL-SERVICIO-NAS"; IngestSecret = "INGEST_SECRET_DE_LA_NAS" }
 # )
 
 # IP privada de Tailscale del servidor de destino (cloud del cliente)

@@ -58,7 +58,7 @@ if (-not $env:SC_VEEAM_RELAUNCHED) {
 
 $_scriptDir = if ($PSScriptRoot) { $PSScriptRoot } else { Split-Path -Parent $MyInvocation.MyCommand.Path }
 . "$_scriptDir\config.ps1"
-$SCRIPT_VERSION = "1.2.0"
+$SCRIPT_VERSION = "1.3.0"
 # Agregar TLS 1.2 sin quitar los protocolos ya habilitados: dejar solo TLS 1.2 puede romper la
 # inicialización SSL del módulo de Veeam 13 ("SSslOptions threw an exception").
 [System.Net.ServicePointManager]::SecurityProtocol = [System.Net.ServicePointManager]::SecurityProtocol -bor [System.Net.SecurityProtocolType]::Tls12
@@ -111,12 +111,48 @@ $headers = @{
 }
 
 # 1.2.0: trabajos que van a otro servicio (ej. el respaldo de la NAS al servicio de la NAS).
-# $VEEAM_JOB_SERVICES en config.ps1: Match = texto o regex del nombre del trabajo en Veeam.
-$JobRoutes = @()
-if (Get-Variable VEEAM_JOB_SERVICES -ErrorAction SilentlyContinue) { $JobRoutes = @($VEEAM_JOB_SERVICES | Where-Object { $_.Match -and $_.ServiceId -and $_.IngestSecret }) }
+# $VEEAM_JOB_SERVICES en config.ps1, cada regla con:
+#   Match  = texto o regex del nombre del trabajo en Veeam → el trabajo entero va a ese servicio
+#   Object = (1.3.0) parte del nombre de un objeto del trabajo (ej. "\\NAS\") → el trabajo se informa
+#            por objeto: cada carpeta/VM va a su servicio y el resto al servicio por defecto
+$JobRoutes = @(); $ObjRoutes = @()
+if (Get-Variable VEEAM_JOB_SERVICES -ErrorAction SilentlyContinue) {
+    $JobRoutes = @($VEEAM_JOB_SERVICES | Where-Object { $_.Match  -and $_.ServiceId -and $_.IngestSecret })
+    $ObjRoutes = @($VEEAM_JOB_SERVICES | Where-Object { $_.Object -and $_.ServiceId -and $_.IngestSecret })
+}
 function Get-JobRoute($name) {
     foreach ($r in $JobRoutes) { if ($name -match $r.Match) { return $r } }
     return $null
+}
+function Get-ObjRoute($name) {
+    foreach ($r in $ObjRoutes) { if ("$name".IndexOf($r.Object, [StringComparison]::OrdinalIgnoreCase) -ge 0) { return $r } }
+    return $null
+}
+function Send-BackupRow($route, $name, $status, $size, $dur, $details, $at) {
+    $hdrs = $headers.Clone()
+    if ($route) { $hdrs["X-Ingest-Secret"] = $route.IngestSecret }
+    $body = @{
+        service_id       = $(if ($route) { $route.ServiceId } else { $BackupServiceId })
+        job_name         = $name
+        status           = $status
+        size_bytes       = $size
+        duration_seconds = $dur
+        details          = $details
+        backed_up_at     = $at
+        script_version   = $SCRIPT_VERSION
+        suppress_email   = $true
+    } | ConvertTo-Json
+    try {
+        Invoke-RestMethod -Uri $INGEST_URL -Method POST -Headers $hdrs -Body ([Text.Encoding]::UTF8.GetBytes($body)) | Out-Null
+        Write-Log "✅ $name → $status$(if ($route) { " [→ $($route.Name)]" }) | $([math]::Round($size/1GB,2)) GB | $([math]::Round($dur/60,1)) min"
+        Invoke-Kuma -Status "up" -Msg "veeam $name OK"
+    } catch {
+        Write-Log "❌ $name Error: $($_.Exception.Message)"
+        Invoke-Kuma -Status "down" -Msg "veeam $name error"
+    }
+}
+function Get-RowStatus($r) {
+    switch ("$r") { "Success" { "success" } "Warning" { "warning" } "Failed" { "failed" } default { "warning" } }
 }
 
 # ---------- Paso 1: registrar cada job individualmente (sin email) ----------
@@ -154,30 +190,19 @@ foreach ($session in $sessions) {
         dur    = [math]::Round($durationSecs / 60, 1)
     }
 
-    $route   = Get-JobRoute $session.JobName
-    $jobSvc  = if ($route) { $route.ServiceId } else { $BackupServiceId }
-    $jobHdrs = $headers.Clone()
-    if ($route) { $jobHdrs["X-Ingest-Secret"] = $route.IngestSecret }
-
-    $body = @{
-        service_id       = $jobSvc
-        job_name         = $jobName
-        status           = $status
-        size_bytes       = $sizeBytes
-        duration_seconds = $durationSecs
-        details          = $details
-        backed_up_at     = $backedUpAt
-        script_version   = $SCRIPT_VERSION
-        suppress_email   = $true
-    } | ConvertTo-Json
-
-    try {
-        Invoke-RestMethod -Uri $INGEST_URL -Method POST -Headers $jobHdrs -Body ([Text.Encoding]::UTF8.GetBytes($body)) | Out-Null
-        Write-Log "✅ $jobName → $status$(if ($route) { " [→ $($route.Name)]" }) | $([math]::Round($sizeBytes/1GB,2)) GB | $([math]::Round($durationSecs/60,1)) min"
-        Invoke-Kuma -Status "up" -Msg "veeam $jobName OK"
-    } catch {
-        Write-Log "❌ $jobName Error: $($_.Exception.Message)"
-        Invoke-Kuma -Status "down" -Msg "veeam $jobName error"
+    # Por objeto: si alguna regla "Object" coincide con un objeto del trabajo, una fila por objeto
+    $tasks = @()
+    if ($ObjRoutes.Count) { try { $tasks = @($session.GetTaskSessions()) } catch { $tasks = @() } }
+    if ($tasks.Count -and @($tasks | Where-Object { Get-ObjRoute $_.Name }).Count) {
+        foreach ($t in $tasks) {
+            $tSize = [long]0; $tDur = $durationSecs
+            try { $tSize = [long]$t.Progress.ProcessedSize } catch {}
+            try { if ($t.Progress.Duration.TotalSeconds -gt 0) { $tDur = [int]$t.Progress.Duration.TotalSeconds } } catch {}
+            $tDetails = "result=$($t.Status) job_result=$($session.Result) skipped_files=$($t.Progress.SkippedItemsCount)"
+            Send-BackupRow (Get-ObjRoute $t.Name) "$jobName · $($t.Name)" (Get-RowStatus $t.Status) $tSize $tDur $tDetails $backedUpAt
+        }
+    } else {
+        Send-BackupRow (Get-JobRoute $session.JobName) $jobName $status $sizeBytes $durationSecs $details $backedUpAt
     }
 }
 
