@@ -107,6 +107,7 @@ El portal actualiza solo la IP pública, la IP LAN, el modelo, la versión de Ro
 | 1.3.1 | Corrige el error de sintaxis en RouterOS 7.17+ (el servidor OpenVPN pasó a ser una lista) |
 | 1.3.2 | Detecta bien la regla `drop … in-interface-list=!LAN` (antes daba falso aviso de firewall abierto en algunas versiones) |
 | 1.3.3 | La detección de esa regla lee la regla entera (RouterOS 7.25 no la encontraba por campo) |
+| 1.4.4 | La regla que descarta solo las conexiones nuevas desde la WAN (`connection-state=new`) cuenta como firewall cerrado; la protección contra fuerza bruta de PPTP se detecta leyendo la regla entera |
 
 **Actualizar el script** sin perder la configuración: abrí el script en el router, copiá tus cuatro valores
 (`serviceId`, `ingestSecret`, `supabaseUrl`, `supabaseAnon`), pegá la versión nueva entera y volvé a poner esos valores.

@@ -1,5 +1,5 @@
 # ==============================================================
-# mk-baseline.rsc  v1.0.3
+# mk-baseline.rsc  v1.0.4
 # Estándar Cenas para los MikroTik de los clientes. Aplica lo que falta SIN pisar lo que
 # ya está y sin cortar servicio. Lo que puede cortar (mover la IP al bridge, loop-protect,
 # cerrar Winbox) NO lo toca: solo lo avisa, para hacerlo fuera de hora.
@@ -243,14 +243,15 @@
 
 # ── Avisos (no se tocan: pueden cortar servicio) ─────────────
 # Regla que descarta lo que entra de Internet: un drop de input sin protocolo, puerto ni origen, por
-# lista/interfaz (WAN, !LAN, pppoe…) o que corta todo. Se lee la regla entera como texto (como la muestra
+# lista/interfaz (WAN, !LAN, pppoe…) o que corta todo, también si descarta solo las conexiones nuevas
+# ("connection-state=new", 1.0.4). Se lee la regla entera como texto (como la muestra
 # "get"): en algunas versiones los filtros por campo ("find where in-interface-list=…", "disabled=no")
 # no encuentran la regla aunque esté.
 :local dropWan false
 :foreach r in=[/ip/firewall/filter/find where chain=input action=drop] do={
   :local fAll ""
   :do { :set fAll [:tostr [/ip/firewall/filter/get $r]] } on-error={}
-  :if ($fAll != "" && !($fAll~"disabled=(true|yes)") && !($fAll~"protocol=") && !($fAll~"dst-port=") && !($fAll~"src-address") && !($fAll~"connection-state=")) do={
+  :if ($fAll != "" && !($fAll~"disabled=(true|yes)") && !($fAll~"protocol=") && !($fAll~"dst-port=") && !($fAll~"src-address") && (!($fAll~"connection-state=") || $fAll~"connection-state=new(;|\$)")) do={
     :set dropWan true
   }
 }
