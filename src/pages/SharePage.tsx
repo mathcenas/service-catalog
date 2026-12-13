@@ -9,6 +9,7 @@ import {
   AlertTriangle, AlertCircle, Eye, CheckCheck,
 } from 'lucide-react';
 import { createShareClient, ManagedRole, RoadmapStatus } from '../lib/supabase';
+import { SnippetsPanel, type Snippet } from '../components/share/SnippetsPanel';
 import {
   shareSelect, type ShareUserSettings,
   type ShareClient as Client, type ShareService as Service, type ShareServiceType as ServiceType,
@@ -142,8 +143,11 @@ export function SharePage({ token }: Props) {
   // Cliente propio del portal: manda el token en `x-share-token`, que las políticas
   // RLS anon exigen (sin él, o con el token de otro cliente, las tablas vienen vacías).
   const shareClient = useMemo(() => createShareClient(token), [token]);
+  const [snippets, setSnippets] = useState<Snippet[]>([]);
   useEffect(() => {
     if (!token) return;
+    shareClient.rpc('snippets_for_share', { p_token: token })
+      .then(({ data }: { data: unknown }) => setSnippets((data ?? []) as Snippet[]));
     shareClient.rpc('client_page_token_for_share', { p_token: token })
       .then(({ data }: { data: unknown }) => setEquiposToken(typeof data === 'string' ? data : null));
     shareClient.rpc('license_usage_for_share', { p_token: token })
@@ -421,6 +425,7 @@ export function SharePage({ token }: Props) {
         </nav>
 
         <main className="max-w-5xl mx-auto px-4 py-6">
+          <SnippetsPanel snippets={snippets} />
           {section === 'overview' && <OverviewSection services={activeServices} roadmap={roadmap} changes={changes} getTypeName={getTypeName} backups={backups} uptimeEvents={uptimeEvents} supportHours={supportHours} systemHeartbeats={systemHeartbeats} vpnHeartbeats={vpnHeartbeats} cpuWatch={cpuWatch} clientApps={clientApps} licenses={licenses} riskFlags={client?.risk_flags ?? []} incidents={incidents} />}
           {section === 'services' && <ServiceCatalog services={services} projects={projects} getTypeName={getTypeName} getProjectName={getProjectName} expandedService={expandedService} setExpandedService={setExpandedService} heartbeats={heartbeats} backups={backups} systemHeartbeats={systemHeartbeats} netHeartbeats={netHeartbeats} />}
           {section === 'licenses' && <LicensesSection licenses={licenses} services={services} usage={licenseUsage} />}

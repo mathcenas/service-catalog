@@ -21,7 +21,7 @@ function Test-PortListening([int]$port) {
     return [bool](netstat -an | Select-String -Pattern "^\s*TCP\s+\S+:$port\s+\S+\s+(LISTENING|ESCUCHANDO)" -Quiet)
 }
 
-$SCRIPT_VERSION = "1.19.1"
+$SCRIPT_VERSION = "1.19.2"
 
 try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}
 $OutputEncoding = [System.Text.Encoding]::UTF8
@@ -477,7 +477,9 @@ if ($CHECK_VMS) {
             $autoXml = Get-Content "$hostd\vmAutoStart.xml" -Raw -ErrorAction SilentlyContinue
             foreach ($m in [regex]::Matches("$invXml", '(?s)<ConfigEntry[^>]*>.*?<objID>\s*(\d+)\s*</objID>.*?<vmxCfgPath>\s*(.+?)\s*</vmxCfgPath>.*?</ConfigEntry>')) {
                 $objId = $m.Groups[1].Value; $path = $m.Groups[2].Value.ToLower()
-                $act = [regex]::Match("$autoXml", "(?s)<key>\s*(?:vim\.VirtualMachine:)?$objId\s*</key>.*?<startAction>\s*(\w+)\s*</startAction>")
+                # Dos formatos según la versión: <key>vim.VirtualMachine:4</key> o <key><_type>…</_type><moid>4</moid></key>
+                $act = [regex]::Match("$autoXml", "(?s)<e\b[^>]*>(?:(?!</e>).)*?<moid>\s*$objId\s*</moid>(?:(?!</e>).)*?<startAction>\s*(\w+)\s*</startAction>")
+                if (-not $act.Success) { $act = [regex]::Match("$autoXml", "(?s)<key>\s*(?:vim\.VirtualMachine:)?$objId\s*</key>.*?<startAction>\s*(\w+)\s*</startAction>") }
                 $on = $act.Success -and $act.Groups[1].Value -match '(?i)power(ed)?on'
                 # Sin el servicio en automático, el auto-arranque de las compartidas no corre
                 $sharedAuto[$path] = $on -and $hostdSvc -and "$($hostdSvc.StartType)" -eq 'Automatic'
