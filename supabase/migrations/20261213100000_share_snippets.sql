@@ -22,7 +22,7 @@ language sql stable security definer set search_path = public as $$
   where s.token = p_token
     and (s.expires_at is null or s.expires_at > now())
     and n.expires_at > now()
-  order by n.created_at desc
+  order by n.created_at asc   -- en el orden en que se cargan (pasos 1, 2, 3…)
 $$;
 revoke all on function public.snippets_for_share(text) from public;
 grant execute on function public.snippets_for_share(text) to anon, authenticated;
