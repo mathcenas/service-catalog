@@ -29,6 +29,9 @@ $SMB_PATH          = ""   # Ruta local de la carpeta compartida, ej: C:\Comparti
 # Ventana de busqueda para veeam-agent-report.ps1
 # Diario: 25  |  Semanal: 170  (7 dias + 2 hs de margen)
 $VEEAM_LOOKBACK_HOURS = 25
+# veeam-agent-report 1.2.0: carpeta destino del Agent (local o compartida) para informar el tamaño
+# de cada respaldo. Vacío = tamaño 0 (el evento de Windows no lo trae). Ej: "\\SERVER-CARRAL\BackupsDGI"
+$VEEAM_AGENT_BACKUP_DIR = ""
 
 # Servicio al que reportan veeam-report.ps1 y veeam-agent-report.ps1 (vacio = $SERVICE_ID).
 # Para que los backups de Veeam figuren en el servicio de la carpeta compartida:
@@ -36,6 +39,13 @@ $VEEAM_LOOKBACK_HOURS = 25
 #   $VEEAM_INGEST_SECRET = $SMB_INGEST_SECRET
 $VEEAM_SERVICE_ID    = ""
 $VEEAM_INGEST_SECRET = ""
+# 1.2.0: trabajos de Veeam que van a OTRO servicio (el resto va a $VEEAM_SERVICE_ID / $SERVICE_ID).
+#   Match  = parte del nombre del trabajo en Veeam (regex) → el trabajo entero va a ese servicio
+#   Object = (1.3.0) parte del nombre de un objeto del trabajo → se informa por objeto
+#            (ej. un trabajo con \\NAS\intercambio y \\Servidor\memory: la NAS a su servicio, memory al por defecto)
+# $VEEAM_JOB_SERVICES = @(
+#     @{ Name = "NAS"; Object = "\\NAS\"; ServiceId = "UUID-DEL-SERVICIO-NAS"; IngestSecret = "INGEST_SECRET_DE_LA_NAS" }
+# )
 
 # IP privada de Tailscale del servidor de destino (cloud del cliente)
 # Si se configura, kopia-report.ps1 verifica conectividad antes de reportar

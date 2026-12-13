@@ -167,6 +167,9 @@ async function currentAlerts(): Promise<Alert[]> {
   // Corte de energía por sitio
   alerts.push(...await powerAlerts(monitored, lastBeat, lastHealth, lastBeatEveryH));
 
+  // Recursos compartidos que desaparecieron (snapshot de permisos de smb-check / NAS)
+  alerts.push(...await shareAlerts(active));
+
   // Servicio caído o degradado
   for (const s of active.filter(s => s.operational_status === "Down" || s.operational_status === "Degraded")) {
     const down = s.operational_status === "Down";
@@ -297,6 +300,24 @@ async function tailscaleAlerts(monitored: any[], lastHealth: Record<string, any>
     out.push({ userId: s.user_id, clientId: s.client_id ?? null, serviceId: s.id, key: `tailscale:${s.id}`, kind: "health",
       priority: issues.some(t => !t.startsWith("La clave")) ? "high" : "medium", issues,
       title: `Tailscale — ${s.business_name || s.name}`, detail: issues.map(t => `• ${t}`).join("\n") });
+  }
+  return out;
+}
+
+// Un recurso compartido que se vio en los últimos 7 días y no está en el último snapshot de permisos:
+// las apps que apuntan a \\SERVIDOR\<recurso> dejan de encontrar sus datos (pasó con Memory en RMI)
+async function shareAlerts(active: any[]): Promise<Alert[]> {
+  const { data, error } = await supabase.rpc("acl_missing_shares");
+  if (error || !data) return [];
+  const byId = new Map(active.map(s => [s.id, s]));
+  const out: Alert[] = [];
+  for (const r of data as any[]) {
+    const s = byId.get(r.service_id);
+    if (!s || !r.missing?.length) continue;
+    const issues = (r.missing as string[]).map(n => `El recurso compartido "${n}" ya no está compartido (visto por última vez ${fmtUY(r.last_seen)})`);
+    out.push({ userId: s.user_id, clientId: s.client_id ?? null, serviceId: s.id, key: `share:${s.id}`, kind: "ops", priority: "high", issues,
+      title: `Recurso compartido eliminado — ${s.business_name || s.name}`,
+      detail: issues.map(t => `• ${t}`).join("\n") + `\n(último snapshot de permisos: ${fmtUY(r.latest_at)}). Si se quitó a propósito, la alerta se va sola a los 7 días.` });
   }
   return out;
 }

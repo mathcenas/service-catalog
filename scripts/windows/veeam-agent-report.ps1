@@ -6,7 +6,7 @@
 # =============================================================
 
 . "$PSScriptRoot\config.ps1"
-$SCRIPT_VERSION = "1.1.6"
+$SCRIPT_VERSION = "1.2.0"
 [System.Net.WebRequest]::DefaultWebProxy = New-Object System.Net.WebProxy
 
 try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}
@@ -114,6 +114,21 @@ $headers = @{
 $reported = 0
 $latestEventTime = $lastProcessedTime
 
+# 1.2.0: tamaño del respaldo. El evento de Windows no lo trae: con $VEEAM_AGENT_BACKUP_DIR (carpeta destino
+# del Agent, local o compartida) se suman los .vbk/.vib CREADOS en esa corrida (ventana de 12 h hasta el fin).
+$AgentBackupDir = if (Get-Variable VEEAM_AGENT_BACKUP_DIR -ErrorAction SilentlyContinue) { $VEEAM_AGENT_BACKUP_DIR } else { "" }
+$AgentFiles = @()
+if ($AgentBackupDir) {
+    try { $AgentFiles = @(Get-ChildItem -Path $AgentBackupDir -Recurse -Include *.vbk, *.vib -ErrorAction Stop) }
+    catch { Write-Log "⚠️ No se pudo leer $AgentBackupDir (tamaño en 0): $($_.Exception.Message)" }
+}
+function Get-RunSize($endTime) {
+    $from = $endTime.AddHours(-12); $to = $endTime.AddMinutes(10)
+    $sum = [long]0
+    foreach ($f in $AgentFiles) { if ($f.CreationTime -ge $from -and $f.CreationTime -le $to) { $sum += [long]$f.Length } }
+    return $sum
+}
+
 foreach ($ev in $events) {
     $msg = $ev.Message
 
@@ -132,12 +147,13 @@ foreach ($ev in $events) {
     if ($details.Length -gt 500) { $details = $details.Substring(0, 497) + '...' }
 
     $backedUpAt = $ev.TimeCreated.ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+    $runSize    = if ($AgentFiles.Count) { Get-RunSize $ev.TimeCreated } else { [long]0 }
 
     $body = @{
         service_id       = $BackupServiceId
         job_name         = $jobName
         status           = $status
-        size_bytes       = 0
+        size_bytes       = $runSize
         duration_seconds = 0
         details          = $details
         backed_up_at     = $backedUpAt
@@ -147,7 +163,7 @@ foreach ($ev in $events) {
     try {
         Invoke-RestMethod -Uri $INGEST_URL -Method POST -Headers $headers -Body ([Text.Encoding]::UTF8.GetBytes($body)) -ErrorAction Stop | Out-Null
         $icon = if ($status -eq 'success') { '✅' } elseif ($status -eq 'warning') { '⚠️' } else { '❌' }
-        Write-Log "$icon $jobName → $status ($backedUpAt)"
+        Write-Log "$icon $jobName → $status ($backedUpAt)$(if ($runSize) { ' | ' + [math]::Round($runSize/1MB,1) + ' MB' })"
         $reported++
 
         # Actualizar puntero y guardarlo ya: si el script se corta, no se reenvía lo mandado
