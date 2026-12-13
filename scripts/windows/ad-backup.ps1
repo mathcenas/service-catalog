@@ -10,6 +10,7 @@ $SCRIPT_VERSION = "1.1.2"
 # 1. Cargar config.ps1
 # ---------------------------
 . "$PSScriptRoot\config.ps1"
+try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor 3072 } catch {}   # TLS 1.2 (Windows 7 / 2008 R2 arrancan con TLS 1.0)
 
 # ---------------------------
 # 2. Validar variables
