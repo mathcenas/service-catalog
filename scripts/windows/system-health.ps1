@@ -10,8 +10,18 @@
 
 . "$PSScriptRoot\config.ps1"
 [System.Net.WebRequest]::DefaultWebProxy = New-Object System.Net.WebProxy
+# TLS 1.2 desde el principio: Windows 7 / Server 2008 R2 (.NET 4.x) arrancan solo con TLS 1.0 y Supabase lo rechaza
+# ("Could not create SSL/TLS secure channel"). 3072 = Tls12 (el nombre no existe en .NET 4.0).
+try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor 3072 } catch {}
+# Puerto escuchando: Get-NetTCPConnection no existe en Windows 7 → netstat
+function Test-PortListening([int]$port) {
+    if (Get-Command Get-NetTCPConnection -ErrorAction SilentlyContinue) {
+        return (@(Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue).Count -gt 0)
+    }
+    return [bool](netstat -an | Select-String -Pattern "^\s*TCP\s+\S+:$port\s+\S+\s+(LISTENING|ESCUCHANDO)" -Quiet)
+}
 
-$SCRIPT_VERSION = "1.19.0"
+$SCRIPT_VERSION = "1.19.1"
 
 try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}
 $OutputEncoding = [System.Text.Encoding]::UTF8
@@ -120,6 +130,8 @@ if (-not $CHECK_SMART) {
 
     try {
 
+        # Windows 7 / 2008 R2 no tienen Get-PhysicalDisk: sin SMART por esta vía (no es un error)
+        if (-not (Get-Command Get-PhysicalDisk -ErrorAction SilentlyContinue)) { throw "no disponible en este Windows (sin Get-PhysicalDisk)" }
         $physDisks = Get-PhysicalDisk -ErrorAction Stop
 
         foreach ($pd in $physDisks) {
@@ -374,6 +386,7 @@ if ($CHECK_DISK_EVENTS) { try {
 # salió de un RAID.
 $CHECK_DISK_INIT = if (Get-Variable 'CHECK_DISK_INIT' -ErrorAction SilentlyContinue) { $CHECK_DISK_INIT } else { $true }
 $diskInitIssues = @()
+if ($CHECK_DISK_INIT -and -not (Get-Command Get-Disk -ErrorAction SilentlyContinue)) { $CHECK_DISK_INIT = $false }   # Windows 7
 if ($CHECK_DISK_INIT) {
     try {
         $wDisks = @(Get-Disk -ErrorAction Stop)
@@ -1055,7 +1068,7 @@ if ($CHECK_RDP) {
     # RDP — verificar TermService + puerto
     $rdpService   = Get-Service -Name "TermService" -ErrorAction SilentlyContinue
     $rdpSvcStatus = if ($rdpService) { $rdpService.Status.ToString() } else { "NotFound" }
-    $rdpListening = (Get-NetTCPConnection -LocalPort 3389 -State Listen -ErrorAction SilentlyContinue).Count -gt 0
+    $rdpListening = (Test-PortListening 3389)
     $rdpRestarted = $false
 
     if ($rdpService -and $rdpService.Status -ne 'Running') {
@@ -1064,7 +1077,7 @@ if ($CHECK_RDP) {
             Start-Sleep -Seconds 3
             $rdpService   = Get-Service -Name "TermService" -ErrorAction SilentlyContinue
             $rdpSvcStatus = $rdpService.Status.ToString()
-            $rdpListening = (Get-NetTCPConnection -LocalPort 3389 -State Listen -ErrorAction SilentlyContinue).Count -gt 0
+            $rdpListening = (Test-PortListening 3389)
             $rdpRestarted = $true
             Write-Log "⚠️ RDP: TermService estaba detenido - reiniciado automaticamente"
         } catch {

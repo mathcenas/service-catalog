@@ -89,7 +89,7 @@ Deno.serve(async (req: Request) => {
     if (backed_up_at) {
       let dup = supabaseAdmin
         .from("service_backups")
-        .select("id")
+        .select("id, size_bytes")
         .eq("service_id", service_id)
         .eq("backed_up_at", backedUpAt)
         .limit(1);
@@ -97,8 +97,12 @@ Deno.serve(async (req: Request) => {
       const { data: existing } = await dup;
       if (existing && existing.length > 0) {
         // El mismo snapshot se vuelve a mandar cada día: solo se actualiza la frecuencia si cambió
-        if (expectedInterval !== null) {
-          await supabaseAdmin.from("service_backups").update({ expected_interval_hours: expectedInterval }).eq("id", existing[0].id);
+        // Reenvío que ahora trae el tamaño (ej. veeam-agent-report con la carpeta destino configurada): se completa
+        const patch: Record<string, unknown> = {};
+        if (expectedInterval !== null) patch.expected_interval_hours = expectedInterval;
+        if (Number(size_bytes) > 0 && !(Number(existing[0].size_bytes) > 0)) patch.size_bytes = Number(size_bytes);
+        if (Object.keys(patch).length) {
+          await supabaseAdmin.from("service_backups").update(patch).eq("id", existing[0].id);
         }
         return new Response(
           JSON.stringify({ ok: true, duplicate: true }),
