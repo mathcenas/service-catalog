@@ -21,7 +21,7 @@ function Test-PortListening([int]$port) {
     return [bool](netstat -an | Select-String -Pattern "^\s*TCP\s+\S+:$port\s+\S+\s+(LISTENING|ESCUCHANDO)" -Quiet)
 }
 
-$SCRIPT_VERSION = "1.19.2"
+$SCRIPT_VERSION = "1.19.3"
 
 try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}
 $OutputEncoding = [System.Text.Encoding]::UTF8
@@ -271,10 +271,14 @@ if ($CHECK_DYNAMIC_RAID) {
         $dpScript = Join-Path $env:TEMP "sc-diskpart-list.txt"
         "list volume" | Set-Content -Path $dpScript -Encoding ASCII
         # diskpart puede tardar o colgarse con un disco que falla: se corre aparte con tiempo máximo
-        $dpJob = Start-Job -ScriptBlock { param($f) & diskpart.exe /s $f 2>&1 } -ArgumentList $dpScript
-        $dpOut = if (Wait-Job $dpJob -Timeout 60) { @(Receive-Job $dpJob) } else { Stop-Job $dpJob; Write-Log "⚠️ diskpart no respondió en 60 s"; @() }
-        Remove-Job $dpJob -Force -ErrorAction SilentlyContinue
-        Remove-Item $dpScript -Force -ErrorAction SilentlyContinue
+        # Proceso aparte con salida a archivo (Start-Job con un ejecutable fallaba en pwsh de la Microsoft Store:
+        # "StandardOutputEncoding is only supported when standard output is redirected")
+        $dpOutFile = Join-Path $env:TEMP "sc-diskpart-out.txt"
+        $dpProc = Start-Process -FilePath "$env:SystemRoot\System32\diskpart.exe" -ArgumentList "/s `"$dpScript`"" `
+                    -RedirectStandardOutput $dpOutFile -NoNewWindow -PassThru
+        $dpOut = if ($dpProc.WaitForExit(60000)) { @(Get-Content $dpOutFile -ErrorAction SilentlyContinue) }
+                 else { try { $dpProc.Kill() } catch {}; Write-Log "⚠️ diskpart no respondió en 60 s"; @() }
+        Remove-Item $dpScript, $dpOutFile -Force -ErrorAction SilentlyContinue
         foreach ($line in $dpOut) {
             $l = [string]$line
             if ($l -notmatch '^\s*(Volume|Volumen)\s+\d+\s') { continue }

@@ -12,16 +12,22 @@
 #Requires -RunAsAdministrator
 
 # Con versión para que update-scripts.ps1 lo actualice (sin versión nunca se bajaba de nuevo)
-$SCRIPT_VERSION = "1.3.0"
+$SCRIPT_VERSION = "1.3.1"
 
 $ScriptsDir = $PSScriptRoot
 
 # Detectar pwsh.exe
 # Sin "?." (solo existe en PowerShell 7): el setup también se corre desde Windows PowerShell 5.1
-$PwshCmd  = Get-Command pwsh -ErrorAction SilentlyContinue
-$PwshPath = if ($PwshCmd) { $PwshCmd.Source } else { $null }
-if (-not $PwshPath) {
-    $PwshPath = "$env:ProgramFiles\PowerShell\7\pwsh.exe"
+# Se prefiere la instalación "de máquina" (Program Files): el pwsh de la Microsoft Store vive en
+# %LOCALAPPDATA%\Microsoft\WindowsApps del usuario y las tareas que corren como SYSTEM no lo pueden ejecutar.
+$PwshPath = "$env:ProgramFiles\PowerShell\7\pwsh.exe"
+if (-not (Test-Path $PwshPath)) {
+    $PwshCmd  = Get-Command pwsh -ErrorAction SilentlyContinue
+    $PwshPath = if ($PwshCmd -and $PwshCmd.Source -notmatch '\\WindowsApps\\') { $PwshCmd.Source } else { $null }
+    if (-not $PwshPath -and $PwshCmd) {
+        Write-Warning "Solo está el PowerShell 7 de la Microsoft Store ($($PwshCmd.Source)): las tareas como SYSTEM no pueden usarlo. Instalá el de máquina: winget install Microsoft.PowerShell --scope machine"
+    }
+    if (-not $PwshPath) { $PwshPath = "$env:ProgramFiles\PowerShell\7\pwsh.exe" }
 }
 if (-not (Test-Path $PwshPath)) {
     Write-Error "No se encontró pwsh.exe. Instalá PowerShell 7 primero: https://aka.ms/powershell"

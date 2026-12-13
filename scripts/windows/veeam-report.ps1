@@ -58,7 +58,7 @@ if (-not $env:SC_VEEAM_RELAUNCHED) {
 
 $_scriptDir = if ($PSScriptRoot) { $PSScriptRoot } else { Split-Path -Parent $MyInvocation.MyCommand.Path }
 . "$_scriptDir\config.ps1"
-$SCRIPT_VERSION = "1.3.0"
+$SCRIPT_VERSION = "1.3.1"
 # Agregar TLS 1.2 sin quitar los protocolos ya habilitados: dejar solo TLS 1.2 puede romper la
 # inicialización SSL del módulo de Veeam 13 ("SSslOptions threw an exception").
 [System.Net.ServicePointManager]::SecurityProtocol = [System.Net.ServicePointManager]::SecurityProtocol -bor [System.Net.SecurityProtocolType]::Tls12
@@ -84,6 +84,11 @@ if ($veeamManifest) {
     catch { throw "No se pudo cargar el módulo de Veeam ($veeamManifest): $_" }
 } else {
     Add-PSSnapin VeeamPSSnapIn -ErrorAction SilentlyContinue
+}
+# Equipo sin Veeam Backup & Replication (ej. una VM con solo el Agent): nada que reportar, sin error
+if (-not (Get-Command Get-VBRBackupSession -ErrorAction SilentlyContinue)) {
+    Write-Log "Veeam Backup & Replication no está instalado en este equipo: nada que reportar (el Agent lo informa veeam-agent-report)"
+    exit 0
 }
 
 # Sesión más reciente por job, completadas en las últimas 25 horas
