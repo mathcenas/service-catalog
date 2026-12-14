@@ -3,6 +3,15 @@
 // En RouterOS una política IPsec activa se aplica antes que las rutas: si la política de una red está habilitada,
 // esa red va por IPsec aunque haya un túnel WireGuard; deshabilitada, va por WireGuard (la ruta) y el IPsec
 // queda armado como respaldo. Por eso alcanza con lo que manda el script, sin leer la tabla de rutas.
+//
+// Migración IPsec→WireGuard de una sede (spoke): además de deshabilitar la política IPsec y agregar la ruta a la
+// LAN remota por el túnel, el spoke DEBE enmascarar su LAN contra la IP del túnel, o el RDP/tráfico no vuelve.
+//   /ip firewall nat add chain=srcnat action=masquerade out-interface=wg-regional comment="WG Regional: salir con IP del túnel"
+// Sin esa regla la PC sale con su IP real (ej. 192.168.10.61); la respuesta del servidor remoto llega al spoke como
+// un paquete a reenviar (wg-regional→LAN) y se pierde (se ve SEEN-REPLY en conntrack pero nunca sale al bridge).
+// Con la regla, la PC sale como la IP del túnel (ej. 10.10.10.2) y la respuesta vuelve dirigida al propio spoke, que
+// la des-NATea localmente. Es el patrón correcto hub-spoke y permite migrar sin cambiar la IP destino en los clientes.
+// Carral (192.168.10.0/24 → SRV-MEMORY 192.168.88.150) quedó así el 2026-12-14, con los 25 PCs apuntando igual a 88.150.
 
 export type WgPeer = {
   name?: string; comment?: string; disabled?: boolean; endpoint?: string; allowed_address?: string;
