@@ -21,7 +21,15 @@
 // srcnat y el tráfico sale sin enmascarar hacia el sitio (se ve en conntrack reply-dst = IP real del server, no la del
 // túnel) y no vuelve. Con la regla arriba, el sitio ve el origen como 10.10.10.1 y responde por el túnel.
 // Mismo par de reglas (spoke out-interface=wg-regional + hub out-interface=wg-sitios, arriba del accept IPsec) aplica
-// para migrar Damaso a WireGuard.
+// para migrar un sitio a WireGuard.
+//
+// Damaso NO se migra a WireGuard (2026-12-14): su central telefónica (Grandstream UCM en 192.168.0.10) tiene VoIP
+// que cruza el túnel — un nodo de LBBV (192.168.88.30) registra SIP (5060/tcp) contra 0.10 y hay un flujo grande en
+// 192.168.88.30:3066. Hoy funciona porque IPsec NO enmascara (IPs reales). Con WG+masquerade la central vería los
+// extremos como 10.10.10.1/10.10.10.3 y se rompería el registro y, sobre todo, el audio RTP (que suele ir directo
+// entre teléfonos, no por la central, así que una excepción de NAT solo para 0.10↔88.30 no alcanza). Por eso Damaso
+// queda en IPsec. Quien necesite velocidad puede apuntar el RDP a 10.10.10.1 (va por WG vía el dst-nat a 88.150, no
+// toca la VoIP porque no matchea 88.0/24). El RB3011 + ventana de prueba es el momento para reevaluarlo.
 
 export type WgPeer = {
   name?: string; comment?: string; disabled?: boolean; endpoint?: string; allowed_address?: string;
