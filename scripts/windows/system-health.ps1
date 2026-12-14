@@ -21,7 +21,7 @@ function Test-PortListening([int]$port) {
     return [bool](netstat -an | Select-String -Pattern "^\s*TCP\s+\S+:$port\s+\S+\s+(LISTENING|ESCUCHANDO)" -Quiet)
 }
 
-$SCRIPT_VERSION = "1.19.3"
+$SCRIPT_VERSION = "1.19.4"
 
 try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}
 $OutputEncoding = [System.Text.Encoding]::UTF8
@@ -461,8 +461,11 @@ if ($CHECK_VMS) {
     # VMware Workstation: las que corren (proceso vmware-vmx.exe con la ruta de la .vmx) y las conocidas
     # (inventario de cada usuario y $VM_ROOT_DIR de config.ps1, la misma que usa Backup-WorkstationVMs.ps1)
     try {
-        $runningVmx = @(Get-CimInstance Win32_Process -Filter "Name='vmware-vmx.exe'" -ErrorAction SilentlyContinue |
-            ForEach-Object { if ("$($_.CommandLine)" -match '"?([A-Za-z]:\\[^"]+?\.vmx)"?\s*$') { $Matches[1].ToLower() } })
+        $vmxProcs   = @(Get-CimInstance Win32_Process -Filter "Name='vmware-vmx.exe'" -ErrorAction SilentlyContinue)
+        $runningVmx = @($vmxProcs | ForEach-Object { if ("$($_.CommandLine)" -match '"?([A-Za-z]:\\[^"]+?\.vmx)"?\s*$') { $Matches[1].ToLower() } })
+        # Una VM de OTRO usuario de Windows: sin permisos de administrador la línea de comandos de su proceso viene
+        # vacía y la VM parecería apagada. En ese caso no se avisa "VM apagada" (no se sabe).
+        $script:vmxUnreadable = @($vmxProcs | Where-Object { -not $_.CommandLine }).Count
         $knownVmx = @()
         foreach ($inv in @(Get-ChildItem 'C:\Users\*\AppData\Roaming\VMware\inventory.vmls' -ErrorAction SilentlyContinue)) {
             $knownVmx += @(Select-String -Path $inv.FullName -Pattern '^vmlist\d+\.config\s*=\s*"(.+\.vmx)"' -ErrorAction SilentlyContinue | ForEach-Object { $_.Matches[0].Groups[1].Value })
@@ -521,7 +524,7 @@ if ($CHECK_VMS) {
                 $vmIssues += "VM $($v.name): no arranca sola si el equipo se reinicia"
                 if ($hwStatus -eq 'success') { $hwStatus = 'warning' }
             }
-        } elseif (-not $vmGrace -and $vmSeen.ContainsKey($key) -and $vmSeen[$key] -gt $now.AddDays(-7)) {
+        } elseif (-not $vmGrace -and -not ($v.hypervisor -eq 'vmware' -and $script:vmxUnreadable) -and $vmSeen.ContainsKey($key) -and $vmSeen[$key] -gt $now.AddDays(-7)) {
             $v.last_running = $vmSeen[$key].ToUniversalTime().ToString("yyyy-MM-dd'T'HH:mm:ss'Z'")
             $vmIssues += "VM $($v.name) apagada (estaba prendida el $($vmSeen[$key].ToString('dd/MM HH:mm')))"
             $hwStatus = 'failed'
