@@ -12,6 +12,16 @@
 // Con la regla, la PC sale como la IP del túnel (ej. 10.10.10.2) y la respuesta vuelve dirigida al propio spoke, que
 // la des-NATea localmente. Es el patrón correcto hub-spoke y permite migrar sin cambiar la IP destino en los clientes.
 // Carral (192.168.10.0/24 → SRV-MEMORY 192.168.88.150) quedó así el 2026-12-14, con los 25 PCs apuntando igual a 88.150.
+//
+// El masquerade es SIMÉTRICO: para el acceso inverso (hub LBBV → LAN del sitio, ej. imprimir en una impresora de
+// Carral desde un server de LBBV) el hub también debe enmascarar su LAN contra la IP del túnel al salir hacia los sitios:
+//   /ip firewall nat add chain=srcnat action=masquerade out-interface=wg-sitios comment="WG Sitios: salir con IP del túnel"
+// OJO con el orden: esa regla debe ir ARRIBA de la exclusión de NAT que quedó de IPsec (un srcnat action=accept
+// src=192.168.88.0/24 dst=<LAN del sitio>, ej. "ipsec out estudio contable"). Si queda debajo, el accept corta el
+// srcnat y el tráfico sale sin enmascarar hacia el sitio (se ve en conntrack reply-dst = IP real del server, no la del
+// túnel) y no vuelve. Con la regla arriba, el sitio ve el origen como 10.10.10.1 y responde por el túnel.
+// Mismo par de reglas (spoke out-interface=wg-regional + hub out-interface=wg-sitios, arriba del accept IPsec) aplica
+// para migrar Damaso a WireGuard.
 
 export type WgPeer = {
   name?: string; comment?: string; disabled?: boolean; endpoint?: string; allowed_address?: string;
