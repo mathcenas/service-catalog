@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Version: 1.2.0
+# Version: 1.4.0
 #
 # backup.sh - Backup genérico para VPS con Docker + notificación a Uptime Kuma (push monitor)
 #             + reporte a Supabase ingest
@@ -40,7 +40,7 @@ RETENTION_DAYS="${RETENTION_DAYS:-7}"
 DEST_TYPE="${DEST_TYPE:-local}"        # local | rsync | rclone
 RSYNC_DEST="${RSYNC_DEST:-}"
 RSYNC_SSH_KEY="${RSYNC_SSH_KEY:-}"
-SCRIPT_VERSION="1.3.0"
+SCRIPT_VERSION="1.4.0"
 RCLONE_REMOTE="${RCLONE_REMOTE:-}"
 PG_CONTAINERS="${PG_CONTAINERS:-}"
 KUMA_PUSH_URL="${KUMA_PUSH_URL_BACKUP:-${KUMA_PUSH_URL:-}}"
@@ -261,6 +261,21 @@ for dir in $SRC_DIRS; do
     exit 1
   fi
 done
+
+# ---------- Prune ANTES de construir (evita el deadlock de disco lleno) (1.4.0) ----------
+# La rotación de más abajo corre al FINAL y solo si el backup tuvo éxito. Si el disco está
+# lleno, el tar falla antes y los viejos nunca se borran → el disco se llena cada vez más y
+# todos los backups siguientes fallan. Acá, antes de armar el nuevo archive, dejamos los
+# RETENTION_DAYS más nuevos (por fecha de archivo) y borramos el resto, liberando espacio
+# primero. Siempre queda al menos el último backup bueno hasta que el nuevo termine.
+KEEP_N=$(( RETENTION_DAYS < 1 ? 1 : RETENTION_DAYS ))
+mapfile -t _existing < <(ls -1t "$BACKUP_ROOT"/"${HOST_TAG}"_*.tar.gz 2>/dev/null || true)
+if (( ${#_existing[@]} > KEEP_N )); then
+  for _old in "${_existing[@]:KEEP_N}"; do
+    echo "Prune pre-build: borrando backup viejo $_old"
+    rm -f -- "$_old"
+  done
+fi
 
 # ---------- Armado del archive en un solo paso ----------
 # Se escribe a un .tmp y se renombra al finalizar para evitar archives parciales.
