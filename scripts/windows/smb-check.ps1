@@ -38,7 +38,7 @@ param([switch]$AclOnly)
 try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor 3072 } catch {}   # TLS 1.2 (Windows 7 / 2008 R2 arrancan con TLS 1.0)
 [System.Net.WebRequest]::DefaultWebProxy = New-Object System.Net.WebProxy
 
-$SCRIPT_VERSION = "1.2.0"
+$SCRIPT_VERSION = "1.3.0"
 
 if (-not (Get-Command Invoke-Kuma -ErrorAction SilentlyContinue)) {
     function Invoke-Kuma { param([string]$Status, [string]$Msg) }
@@ -203,9 +203,19 @@ if (-not $AclOnly) {
         $message = if ($problems.Count) { "$okN/$($results.Count) carpetas OK · " + ($problems -join " · ") } else { "$($results.Count) carpetas OK" }
     }
 
+    # Sesiones SMB activas: solo si este equipo es el servidor de archivos. Agregado (cantidad), sin nombres,
+    # así es seguro para el heartbeat que baja el cliente. El detalle de quién está conectado va solo al ACL (interno).
+    $smbSessN = $null; $smbOpenN = $null
+    if (-not $SmbRemoteRoot) {
+        try { $smbSessN = @(Get-SmbSession -ErrorAction Stop | Select-Object -ExpandProperty ClientUserName -Unique).Count } catch {}
+        try { $smbOpenN = @(Get-SmbOpenFile -ErrorAction SilentlyContinue).Count } catch {}
+    }
+
     # Los campos de antes (path, item_count…) son los de la primera carpeta; "shares" trae todas
     $first = $results[0]
     Send-Heartbeat $status $message @{
+        smb_sessions   = $smbSessN
+        smb_open_files = $smbOpenN
         path           = $first.path
         item_count     = $first.item_count
         latest_item    = $first.latest_item
@@ -320,7 +330,17 @@ try {
     Write-Log "ERROR al obtener usuarios: $_"
 }
 
-Write-Log "Shares: $($shares.Count) | Usuarios: $($users.Count)"
+# Sesiones SMB en vivo (quién está conectado AHORA). SOLO va al snapshot interno (ingest-nas-acl),
+# nunca al heartbeat del cliente. Sirve para ver carga y destrabar Memory si alguien lo dejó abierto.
+$smbSessions = @()
+try {
+    foreach ($se in (Get-SmbSession -ErrorAction SilentlyContinue)) {
+        $u = if ("$($se.ClientUserName)" -match '\\') { $se.ClientUserName.Split('\')[1] } else { "$($se.ClientUserName)" }
+        $smbSessions += @{ user = $u; computer = "$($se.ClientComputerName)"; num_opens = [int]$se.NumOpens }
+    }
+} catch { Write-Log "WARN: sesiones SMB: $_" }
+
+Write-Log "Shares: $($shares.Count) | Usuarios: $($users.Count) | Sesiones: $($smbSessions.Count)"
 
 $aclPayload = @{
     service_id   = $SMB_SERVICE_ID
@@ -328,6 +348,7 @@ $aclPayload = @{
     generated_at = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
     shares       = $shares
     users        = $users
+    sessions     = $smbSessions
 } | ConvertTo-Json -Depth 6 -Compress
 
 Write-Log "Enviando ACL snapshot a $AclIngestUrl ..."

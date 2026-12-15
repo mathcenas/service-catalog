@@ -1,5 +1,5 @@
 # ==============================================================
-# mk-network-report.rsc  v1.4.4
+# mk-network-report.rsc  v1.5.0
 # Manda al portal Cenas IT cómo está armada la red del router:
 #   - redes LAN, WAN e IP pública (PPPoE / DHCP / IP Cloud)
 #   - nombre DDNS de IP Cloud
@@ -14,6 +14,9 @@
 #     Cenas (ver mk-baseline.rsc) y abre un ticket si el firewall no bloquea lo que entra de Internet
 #   - bloqueos de navegación (1.4.0): reglas forward drop con comentario "Bloquear…"/"Cortar…" y cuánto
 #     frenaron; el portal del cliente los muestra por equipo
+#   - velocidad de puertos (1.5.0): rate y estado del link de cada puerto físico (ethernet monitor).
+#     El portal marca los que negocian 100M/10M aunque la placa soporte gigabit (cable malo, equipo en
+#     puerto Fast Ethernet, adaptador USB lento, etc.)
 # Si un túnel que este router debería mantener está caído, el reporte sale
 # en "failed" con el problema en "issues" y el portal abre un ticket.
 #
@@ -283,6 +286,29 @@
   }
 }
 
+# ── Velocidad de cada puerto físico (1.5.0): rate y estado del link ──
+# El portal marca los puertos que negocian 100M/10M aunque la placa soporte gigabit
+# (cable malo, un equipo colgado de un puerto Fast Ethernet, un adaptador USB lento, etc.).
+:local ports [:toarray ""]
+:foreach e in=[/interface/ethernet/find] do={
+  :local eName [/interface/ethernet/get $e name]
+  :local eStatus ""
+  :local eRate ""
+  :local eFull ""
+  :local eSupported ""
+  :do {
+    /interface/ethernet/monitor [find name=$eName] once do={
+      :do { :set eStatus [:tostr $"status"] } on-error={}
+      :do { :set eRate [:tostr $"rate"] } on-error={}
+      :do { :set eFull [:tostr $"full-duplex"] } on-error={}
+      :do { :set eSupported [:tostr $"supported"] } on-error={}
+    }
+  } on-error={}
+  # ¿la placa de este puerto soporta gigabit? (si es Fast Ethernet físico, 100M no es un problema)
+  :local eGig ([:typeof [:find $eSupported "1G"]] = "num")
+  :set ($ports->[:len $ports]) {"name"=$eName; "status"=$eStatus; "rate"=$eRate; "full_duplex"=$eFull; "gigabit_capable"=$eGig}
+}
+
 # Cada cuánto corre (scheduler): el portal ajusta a eso cuándo da el dato por viejo o el router por caído
 :local reportEvery 0
 :do {
@@ -458,7 +484,7 @@
   :set message ([:len $issues] . " problema(s): " . [:pick ($issues->0) 0 150])
 }
 
-:local payload {"script_version"=$scriptVersion; "identity"=[/system/identity/get name]; "board"=[/system/resource/get board-name]; "routeros_version"=[/system/resource/get version]; "uptime"=[:tostr [/system/resource/get uptime]]; "public_ip"=$publicIp; "ddns_name"=$ddnsName; "lans"=$lans; "wans"=$wans; "wireguard"=$wgList; "ipsec_peers"=$ipsecPeers; "ipsec_policies"=$ipsecPolicies; "router_mac"=$routerMac; "report_interval_s"=$reportEvery; "hosts"=$hosts; "topology"={"devices"=$topoDevices; "edges"=$topoEdges}; "security"=$security; "blocks"=$blocks; "issues"=$issues}
+:local payload {"script_version"=$scriptVersion; "identity"=[/system/identity/get name]; "board"=[/system/resource/get board-name]; "routeros_version"=[/system/resource/get version]; "uptime"=[:tostr [/system/resource/get uptime]]; "public_ip"=$publicIp; "ddns_name"=$ddnsName; "lans"=$lans; "wans"=$wans; "wireguard"=$wgList; "ipsec_peers"=$ipsecPeers; "ipsec_policies"=$ipsecPolicies; "router_mac"=$routerMac; "report_interval_s"=$reportEvery; "hosts"=$hosts; "topology"={"devices"=$topoDevices; "edges"=$topoEdges}; "ports"=$ports; "security"=$security; "blocks"=$blocks; "issues"=$issues}
 :local body {"service_id"=$serviceId; "source"="mk-network"; "status"=$status; "message"=$message; "payload"=$payload}
 
 :local json ""

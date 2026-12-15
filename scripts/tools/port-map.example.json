@@ -1,0 +1,19 @@
+{
+  "site": "Cristar",
+  "devices": [
+    {
+      "name": "SW-A01",
+      "model": "BDCOM S1526-24P (PoE)",
+      "rack": "A",
+      "ports": 24,
+      "prefill": {
+        "1": { "dest": "Uplink MikroTik (ether2)", "type": "UPLINK" },
+        "2": { "dest": "PC Ventas 1", "type": "DATA" },
+        "7": { "dest": "Tel Caja", "type": "VOZ" },
+        "12": { "dest": "Cámara entrada", "type": "CAM" },
+        "24": { "dest": "AP UniFi oficina", "type": "AP" }
+      }
+    },
+    { "name": "Patch Panel A", "model": "Patch panel 24p", "rack": "A", "ports": 24 }
+  ]
+}

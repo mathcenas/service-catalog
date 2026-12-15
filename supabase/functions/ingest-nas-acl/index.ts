@@ -22,7 +22,7 @@ Deno.serve(async (req: Request) => {
 
   try {
     const body = await req.json();
-    const { service_id, generated_at, shares, users, hostname } = body;
+    const { service_id, generated_at, shares, users, hostname, sessions } = body;
 
     const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
     if (!service_id || !UUID_RE.test(service_id)) {
@@ -68,6 +68,8 @@ Deno.serve(async (req: Request) => {
     const snapshot = {
       shares: shares || [],
       users: users || [],
+      // Sesiones SMB en vivo (quién está conectado). Interno: esta tabla no tiene acceso share.
+      sessions: Array.isArray(sessions) ? sessions.slice(0, 500) : [],
       hostname: hostname || null,
       generated_at: generated_at || new Date().toISOString(),
     };
@@ -89,7 +91,7 @@ Deno.serve(async (req: Request) => {
     }
 
     return new Response(
-      JSON.stringify({ success: true, shares: snapshot.shares.length, users: snapshot.users.length }),
+      JSON.stringify({ success: true, shares: snapshot.shares.length, users: snapshot.users.length, sessions: snapshot.sessions.length }),
       { status: 201, headers: { ...corsHeaders, "Content-Type": "application/json" } }
     );
   } catch (err) {

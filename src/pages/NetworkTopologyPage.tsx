@@ -32,6 +32,8 @@ type WgPeer = {
 type NetReport = {
   /** Equipos de la LAN (script 1.2.0+): IP, MAC y puerto del router donde se los ve */
   hosts?: { ip?: string; mac?: string; port?: string }[];
+  /** Velocidad de cada puerto físico (script 1.5.0+): rate/estado del link */
+  ports?: { name?: string; status?: string; rate?: string; full_duplex?: string; gigabit_capable?: boolean }[];
   ddns_name?: string; public_ip?: string; lans?: { network?: string }[];
   wans?: { interface?: string; address?: string }[];
   wireguard?: { name?: string; peers?: WgPeer[] }[];
@@ -227,6 +229,7 @@ export default function NetworkTopologyPage() {
   const [discovered, setDiscovered] = useState<DiscoveredDevice[]>([]);
   const [showDiscovered, setShowDiscovered] = useState(false);
   const [svcOptions, setSvcOptions] = useState<{ id: string; name: string }[]>([]);
+  const [slowPorts, setSlowPorts] = useState<{ router: string; port: string; rate: string; gig: boolean }[]>([]);
 
   // Load clients once
   useEffect(() => {
@@ -417,6 +420,15 @@ export default function NetworkTopologyPage() {
           reportAgeH.set(h.service_id, (Date.now() - new Date(h.received_at).getTime()) / 3_600_000);
         }
     }
+    // Enlaces activos a 100M/10M directos a un puerto del router (lo que está detrás de un switch gigabit
+    // no aparece: el router ve el uplink a 1G). gig=true: puerto gigabit lento (cable/duplex). gig=false:
+    // puerto Fast Ethernet → mover el equipo a un puerto gigabit. Script 1.5.0+; routers viejos no aportan.
+    const slow: { router: string; port: string; rate: string; gig: boolean }[] = [];
+    for (const s of services)
+      for (const p of (netReports.get(s.id)?.ports ?? []))
+        if (p.status === 'link-ok' && p.rate && /^(10|100)Mbps$/.test(p.rate))
+          slow.push({ router: s.business_name || s.name, port: p.name ?? '', rate: p.rate, gig: !!p.gigabit_capable });
+    setSlowPorts(slow);
     // Viejo = más de 1,5 veces el intervalo del scheduler del router (report_interval_s; 8 h si no lo manda)
     const staleH = (id: string) => {
       const a = reportAgeH.get(id);
@@ -840,6 +852,22 @@ export default function NetworkTopologyPage() {
           )}
         </div>
       </div>
+
+      {slowPorts.length > 0 && (
+        <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800 flex flex-wrap items-center gap-x-3 gap-y-1">
+          <span className="font-medium">⚠ Enlaces a 100M/10M:</span>
+          {slowPorts.map((p, i) => (
+            <span
+              key={i}
+              className="whitespace-nowrap"
+              title={p.gig ? 'Puerto gigabit negociando lento: revisá cable o el equipo' : 'Puerto Fast Ethernet: mová el equipo a un puerto gigabit'}
+            >
+              {p.router} · {p.port} <span className="font-mono">{p.rate}</span>
+              <span className="text-amber-600">{p.gig ? ' ·cable?' : ' ·puerto FE'}</span>
+            </span>
+          ))}
+        </div>
+      )}
 
       {showDiscovered && (
         <DiscoveredPanel

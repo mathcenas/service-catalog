@@ -3,6 +3,33 @@
 // En RouterOS una política IPsec activa se aplica antes que las rutas: si la política de una red está habilitada,
 // esa red va por IPsec aunque haya un túnel WireGuard; deshabilitada, va por WireGuard (la ruta) y el IPsec
 // queda armado como respaldo. Por eso alcanza con lo que manda el script, sin leer la tabla de rutas.
+//
+// Migración IPsec→WireGuard de una sede (spoke): además de deshabilitar la política IPsec y agregar la ruta a la
+// LAN remota por el túnel, el spoke DEBE enmascarar su LAN contra la IP del túnel, o el RDP/tráfico no vuelve.
+//   /ip firewall nat add chain=srcnat action=masquerade out-interface=wg-regional comment="WG Regional: salir con IP del túnel"
+// Sin esa regla la PC sale con su IP real (ej. 192.168.10.61); la respuesta del servidor remoto llega al spoke como
+// un paquete a reenviar (wg-regional→LAN) y se pierde (se ve SEEN-REPLY en conntrack pero nunca sale al bridge).
+// Con la regla, la PC sale como la IP del túnel (ej. 10.10.10.2) y la respuesta vuelve dirigida al propio spoke, que
+// la des-NATea localmente. Es el patrón correcto hub-spoke y permite migrar sin cambiar la IP destino en los clientes.
+// Carral (192.168.10.0/24 → SRV-MEMORY 192.168.88.150) quedó así el 2026-12-14, con los 25 PCs apuntando igual a 88.150.
+//
+// El masquerade es SIMÉTRICO: para el acceso inverso (hub LBBV → LAN del sitio, ej. imprimir en una impresora de
+// Carral desde un server de LBBV) el hub también debe enmascarar su LAN contra la IP del túnel al salir hacia los sitios:
+//   /ip firewall nat add chain=srcnat action=masquerade out-interface=wg-sitios comment="WG Sitios: salir con IP del túnel"
+// OJO con el orden: esa regla debe ir ARRIBA de la exclusión de NAT que quedó de IPsec (un srcnat action=accept
+// src=192.168.88.0/24 dst=<LAN del sitio>, ej. "ipsec out estudio contable"). Si queda debajo, el accept corta el
+// srcnat y el tráfico sale sin enmascarar hacia el sitio (se ve en conntrack reply-dst = IP real del server, no la del
+// túnel) y no vuelve. Con la regla arriba, el sitio ve el origen como 10.10.10.1 y responde por el túnel.
+// Mismo par de reglas (spoke out-interface=wg-regional + hub out-interface=wg-sitios, arriba del accept IPsec) aplica
+// para migrar un sitio a WireGuard.
+//
+// Damaso NO se migra a WireGuard (2026-12-14): su central telefónica (Grandstream UCM en 192.168.0.10) tiene VoIP
+// que cruza el túnel — un nodo de LBBV (192.168.88.30) registra SIP (5060/tcp) contra 0.10 y hay un flujo grande en
+// 192.168.88.30:3066. Hoy funciona porque IPsec NO enmascara (IPs reales). Con WG+masquerade la central vería los
+// extremos como 10.10.10.1/10.10.10.3 y se rompería el registro y, sobre todo, el audio RTP (que suele ir directo
+// entre teléfonos, no por la central, así que una excepción de NAT solo para 0.10↔88.30 no alcanza). Por eso Damaso
+// queda en IPsec. Quien necesite velocidad puede apuntar el RDP a 10.10.10.1 (va por WG vía el dst-nat a 88.150, no
+// toca la VoIP porque no matchea 88.0/24). El RB3011 + ventana de prueba es el momento para reevaluarlo.
 
 export type WgPeer = {
   name?: string; comment?: string; disabled?: boolean; endpoint?: string; allowed_address?: string;

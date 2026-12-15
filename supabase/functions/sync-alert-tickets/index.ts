@@ -170,6 +170,9 @@ async function currentAlerts(): Promise<Alert[]> {
   // Recursos compartidos que desaparecieron (snapshot de permisos de smb-check / NAS)
   alerts.push(...await shareAlerts(active));
 
+  // Túnel VPN sitio a sitio caído más de 10 min (peers WireGuard "watched" del reporte de red)
+  alerts.push(...siteVpnAlerts(monitored, lastHealth));
+
   // Servicio caído o degradado
   for (const s of active.filter(s => s.operational_status === "Down" || s.operational_status === "Degraded")) {
     const down = s.operational_status === "Down";
@@ -306,6 +309,38 @@ async function tailscaleAlerts(monitored: any[], lastHealth: Record<string, any>
 
 // Un recurso compartido que se vio en los últimos 7 días y no está en el último snapshot de permisos:
 // las apps que apuntan a \\SERVIDOR\<recurso> dejan de encontrar sus datos (pasó con Memory en RMI)
+// Túneles VPN entre sedes: en el reporte de red (mk-network) los peers WireGuard de monitoreo vienen con
+// watched=true. Si al momento del reporte el handshake tiene más de SITE_VPN_DOWN_S (10 min), el túnel está
+// caído. Como el router reporta cada 1 a 8 h, un corte corto entre reportes no genera ruido (no se alerta).
+const SITE_VPN_DOWN_S = 600;
+function siteVpnAlerts(monitored: any[], lastHealth: Record<string, any>): Alert[] {
+  const out: Alert[] = [];
+  for (const s of monitored) {
+    const lh = lastHealth[s.id];
+    if (lh?.source !== "mk-network") continue;
+    const validH = Math.max(HEALTH_HOURS, routerEveryH(lh.payload) * 1.5);
+    if (hoursSince(lh.received_at) >= validH) continue;   // reporte viejo: lo cubre "dejó de reportar"
+    const down: string[] = [];
+    for (const iface of (lh.payload?.wireguard ?? []) as any[]) {
+      if (iface?.disabled) continue;
+      for (const peer of (iface.peers ?? []) as any[]) {
+        if (!peer?.watched || peer?.disabled) continue;
+        const hs = Number(peer.last_handshake_s ?? -1);
+        if (hs < 0 || hs > SITE_VPN_DOWN_S) {
+          const name = String(peer.comment ?? peer.name ?? "sede").replace(/\[monitor\]/ig, "").trim();
+          const since = hs < 0 ? "sin handshake" : `hace ${Math.round(hs / 60)} min`;
+          down.push(`${name} (${iface.name}): túnel WireGuard caído, ${since}`);
+        }
+      }
+    }
+    if (!down.length) continue;
+    out.push({ userId: s.user_id, clientId: s.client_id ?? null, serviceId: s.id, key: `vpnsite:${s.id}`, kind: "ops", priority: "high", issues: down,
+      title: `VPN entre sedes caída — ${s.business_name || s.name}`,
+      detail: down.map(t => `• ${t}`).join("\n") + `\n(reporte de red del ${fmtUY(lh.received_at)})` });
+  }
+  return out;
+}
+
 async function shareAlerts(active: any[]): Promise<Alert[]> {
   const { data, error } = await supabase.rpc("acl_missing_shares");
   if (error || !data) return [];
