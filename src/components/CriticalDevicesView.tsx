@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  Phone, Wifi, Network, Video, HardDrive, Server, MonitorSmartphone, Globe, Circle,
+  Phone, Wifi, Network, Video, HardDrive, Server, MonitorSmartphone, Globe, Circle, Printer,
   Router as RouterIcon, RefreshCw, Copy, Check, AlertTriangle, Clock, Activity,
   StickyNote, Plus, Pin, Trash2,
 } from 'lucide-react';
@@ -14,7 +14,7 @@ import type { RouterSecurity } from '../lib/routerBaseline';
 type NetPayload = { identity?: string; board?: string; security?: RouterSecurity };
 type Hb = { service_id: string; payload: NetPayload | null; received_at: string };
 
-type DeviceKind = 'tel' | 'ap' | 'sw' | 'nvr' | 'nas' | 'srv' | 'fact' | 'net' | 'otros';
+type DeviceKind = 'tel' | 'ap' | 'sw' | 'nvr' | 'nas' | 'srv' | 'fact' | 'printer' | 'net' | 'otros';
 
 type Device = {
   host: string;
@@ -44,6 +44,7 @@ const KIND_META: Record<DeviceKind, { label: string; icon: typeof Phone; psKey: 
   nas:   { label: 'NAS / Respaldo',  icon: HardDrive,         psKey: 'NAS-Respaldo', order: 4 },
   srv:   { label: 'Servidores',      icon: Server,            psKey: 'Servidor',   order: 5 },
   fact:  { label: 'Facturación / POS', icon: MonitorSmartphone, psKey: 'Facturacion', order: 6 },
+  printer: { label: 'Impresoras',    icon: Printer,           psKey: 'Impresora',  order: 6.5 },
   net:   { label: 'Conectividad',    icon: Globe,             psKey: 'Conectividad', order: 7 },
   otros: { label: 'Otros',           icon: Circle,            psKey: 'Otros',      order: 8 },
 };
@@ -58,13 +59,14 @@ const KIND_ORDER = (Object.keys(KIND_META) as DeviceKind[]).sort((a, b) => KIND_
  */
 function classify(comment: string, host: string): DeviceKind {
   const c = (comment || '').toLowerCase();
-  const tag = c.match(/[[(](tel|ap|sw|switch|nvr|cctv|nas|srv|server|fact|pos|net|gw)[\])]/);
+  const tag = c.match(/[[(](tel|ap|sw|switch|nvr|cctv|nas|srv|server|fact|pos|printer|print|net|gw)[\])]/);
   if (tag) {
     const t = tag[1];
     if (t === 'switch') return 'sw';
     if (t === 'cctv') return 'nvr';
     if (t === 'server') return 'srv';
     if (t === 'pos') return 'fact';
+    if (t === 'print') return 'printer';
     if (t === 'gw') return 'net';
     return t as DeviceKind;
   }
@@ -78,6 +80,7 @@ function classify(comment: string, host: string): DeviceKind {
   if (/nas|respaldo|backup|\bomv\b|synology|qnap|truenas/.test(c)) return 'nas';
   if (/srv|server|servidor|\bhost\b|lenovo|superserver|\bvm\b|hyper-?v|proxmox/.test(c)) return 'srv';
   if (/factura|\bpos\b|caja|punto\s*de\s*venta/.test(c)) return 'fact';
+  if (/impresora|printer|laserjet|officejet|deskjet|ecotank|epson|brother|kyocera|ricoh|lexmark|\bmfp\b|t[oó]ner/.test(c)) return 'printer';
   return 'otros';
 }
 
