@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Phone, Wifi, Network, Video, HardDrive, Server, MonitorSmartphone, Globe, Circle,
   Router as RouterIcon, RefreshCw, Copy, Check, AlertTriangle, Clock, Activity,
+  StickyNote, Plus, Pin, Trash2,
 } from 'lucide-react';
 import { supabase } from '../lib/supabase';
 import type { RouterSecurity } from '../lib/routerBaseline';
@@ -151,19 +152,96 @@ function kumaStatus(s: number) {
   return { glyph: '▲', cls: 'text-emerald-600' };
 }
 
+// Notas operativas / de incidente, atadas a un sitio (servicio del router). ABM simple desde el panel.
+type Note = { id: string; site_service_id: string | null; label: string | null; body: string; kind: string; pinned: boolean; created_at: string };
+
+function NotesBlock({ serviceId, notes, onChanged }: { serviceId: string; notes: Note[]; onChanged: () => void }) {
+  const [adding, setAdding] = useState(false);
+  const [label, setLabel] = useState('');
+  const [body, setBody] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  const add = async () => {
+    if (!body.trim()) return;
+    setBusy(true);
+    await supabase.from('critical_notes').insert({ site_service_id: serviceId, label: label.trim() || null, body: body.trim(), kind: 'note' });
+    setBusy(false); setLabel(''); setBody(''); setAdding(false); onChanged();
+  };
+  const del = async (id: string) => { await supabase.from('critical_notes').delete().eq('id', id); onChanged(); };
+  const togglePin = async (n: Note) => { await supabase.from('critical_notes').update({ pinned: !n.pinned }).eq('id', n.id); onChanged(); };
+
+  return (
+    <div className="border-t border-gray-100 pt-2.5 space-y-2">
+      <div className="flex items-center justify-between">
+        <span className="text-xs font-semibold text-gray-600 inline-flex items-center gap-1">
+          <StickyNote className="w-3.5 h-3.5 text-gray-400" /> Notas{notes.length > 0 && <span className="font-normal text-gray-400">{notes.length}</span>}
+        </span>
+        <button onClick={() => setAdding(a => !a)} className="text-xs text-sky-600 hover:text-sky-700 font-medium inline-flex items-center gap-0.5">
+          <Plus className="w-3 h-3" /> Nota
+        </button>
+      </div>
+      {adding && (
+        <div className="space-y-1.5 bg-slate-50 border border-slate-200 rounded-lg p-2">
+          <input value={label} onChange={e => setLabel(e.target.value)} placeholder="Título (opcional)"
+            className="w-full text-xs border border-gray-200 rounded px-2 py-1 bg-white" />
+          <textarea value={body} onChange={e => setBody(e.target.value)} placeholder="Qué pasó / cómo se resolvió / config…" rows={3}
+            className="w-full text-xs border border-gray-200 rounded px-2 py-1 bg-white resize-y" />
+          <div className="flex gap-1.5 justify-end">
+            <button onClick={() => { setAdding(false); setLabel(''); setBody(''); }} className="text-xs px-2 py-1 text-gray-500">Cancelar</button>
+            <button onClick={add} disabled={busy || !body.trim()} className="text-xs px-2.5 py-1 rounded bg-sky-600 text-white disabled:opacity-40">Guardar</button>
+          </div>
+        </div>
+      )}
+      {notes.map(n => (
+        <div key={n.id} className={`rounded-lg border px-2.5 py-2 text-xs ${n.kind === 'incident' ? 'bg-amber-50 border-amber-200' : 'bg-white border-gray-200'}`}>
+          <div className="flex items-start gap-2">
+            <div className="min-w-0 flex-1">
+              {n.label && (
+                <div className="font-semibold text-gray-800 flex items-center gap-1">
+                  {n.pinned && <Pin className="w-3 h-3 text-amber-500 shrink-0" />}{n.label}
+                </div>
+              )}
+              <div className="text-gray-600 whitespace-pre-wrap break-words mt-0.5">{n.body}</div>
+              <div className="text-[10px] text-gray-400 mt-1">{new Date(n.created_at).toLocaleDateString('es-UY', { day: 'numeric', month: 'short', year: 'numeric' })}</div>
+            </div>
+            <div className="flex flex-col items-center gap-1.5 shrink-0">
+              <button onClick={() => togglePin(n)} title={n.pinned ? 'Dejar de fijar' : 'Fijar'} className={n.pinned ? 'text-amber-500' : 'text-gray-300 hover:text-gray-500'}>
+                <Pin className="w-3.5 h-3.5" />
+              </button>
+              <button onClick={() => del(n.id)} title="Borrar" className="text-gray-300 hover:text-red-500">
+                <Trash2 className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 export function CriticalDevicesView() {
   const [sites, setSites] = useState<SiteGroup[]>([]);
   const [loading, setLoading] = useState(true);
   const [openPs, setOpenPs] = useState<string | null>(null);
   const [kuma, setKuma] = useState<KumaRow[]>([]);
+  const [notes, setNotes] = useState<Note[]>([]);
+
+  const loadNotes = useCallback(async () => {
+    const { data } = await supabase.from('critical_notes')
+      .select('id, site_service_id, label, body, kind, pinned, created_at')
+      .order('created_at', { ascending: false });
+    setNotes((data ?? []) as Note[]);
+  }, []);
 
   const load = useCallback(async () => {
     setLoading(true);
-    const [{ data: svcData }, { data: cliData }, { data: kumaData }] = await Promise.all([
+    const [{ data: svcData }, { data: cliData }, { data: kumaData }, { data: notesData }] = await Promise.all([
       supabase.from('services').select('id, name, business_name, client_id, status'),
       supabase.from('clients').select('id, company_name'),
       supabase.from('kuma_monitors').select('monitor_id, name, type, status, status_since, uptime_24, service_id').neq('type', 'group'),
+      supabase.from('critical_notes').select('id, site_service_id, label, body, kind, pinned, created_at').order('created_at', { ascending: false }),
     ]);
+    setNotes((notesData ?? []) as Note[]);
     const services = (svcData ?? []) as { id: string; name: string; business_name?: string; client_id: string; status: string }[];
     const clientName = new Map((cliData ?? []).map((c: { id: string; company_name: string }) => [c.id, c.company_name]));
     const ids = services.map(s => s.id);
@@ -231,6 +309,16 @@ export function CriticalDevicesView() {
 
   const totalDown = useMemo(() => sites.reduce((n, s) => n + s.down, 0), [sites]);
   const kumaDown = useMemo(() => kuma.filter(m => m.status === 0).length, [kuma]);
+  const notesBySite = useMemo(() => {
+    const m = new Map<string, Note[]>();
+    for (const n of notes) {
+      if (!n.site_service_id) continue;
+      const arr = m.get(n.site_service_id) ?? [];
+      arr.push(n); m.set(n.site_service_id, arr);
+    }
+    for (const arr of m.values()) arr.sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.created_at.localeCompare(a.created_at));
+    return m;
+  }, [notes]);
 
   if (loading) return <div className="text-center py-12 text-gray-400 text-sm">Cargando equipos críticos…</div>;
 
@@ -347,6 +435,8 @@ export function CriticalDevicesView() {
                   )}
                 </div>
               )}
+
+              <NotesBlock serviceId={site.serviceId} notes={notesBySite.get(site.serviceId) ?? []} onChanged={loadNotes} />
             </div>
           );
         })}
