@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Phone, Wifi, Network, Video, HardDrive, Server, MonitorSmartphone, Globe, Circle,
-  Router as RouterIcon, RefreshCw, Copy, Check, AlertTriangle, Clock,
+  Router as RouterIcon, RefreshCw, Copy, Check, AlertTriangle, Clock, Activity,
 } from 'lucide-react';
 import { supabase } from '../lib/supabase';
 import type { RouterSecurity } from '../lib/routerBaseline';
@@ -140,20 +140,51 @@ function CopyButton({ text, label }: { text: string; label: string }) {
   );
 }
 
+// Monitores de Uptime Kuma (puertos NAT / servicios publicados) que sync-kuma refresca cada 5 min.
+type KumaRow = { id: number; name: string; type: string; status: number; since?: string; uptime24: number | null; site: string };
+// Orden: caído (0) → pendiente (2) → mantenimiento (3) → arriba (1)
+const kumaRank = (m: KumaRow) => (m.status === 0 ? 0 : m.status === 2 ? 1 : m.status === 3 ? 2 : 3);
+function kumaStatus(s: number) {
+  if (s === 0) return { glyph: '▼', cls: 'text-red-600' };
+  if (s === 2) return { glyph: '◴', cls: 'text-amber-500' };
+  if (s === 3) return { glyph: '◆', cls: 'text-gray-400' };
+  return { glyph: '▲', cls: 'text-emerald-600' };
+}
+
 export function CriticalDevicesView() {
   const [sites, setSites] = useState<SiteGroup[]>([]);
   const [loading, setLoading] = useState(true);
   const [openPs, setOpenPs] = useState<string | null>(null);
+  const [kuma, setKuma] = useState<KumaRow[]>([]);
 
   const load = useCallback(async () => {
     setLoading(true);
-    const [{ data: svcData }, { data: cliData }] = await Promise.all([
+    const [{ data: svcData }, { data: cliData }, { data: kumaData }] = await Promise.all([
       supabase.from('services').select('id, name, business_name, client_id, status'),
       supabase.from('clients').select('id, company_name'),
+      supabase.from('kuma_monitors').select('monitor_id, name, type, status, status_since, uptime_24, service_id').neq('type', 'group'),
     ]);
     const services = (svcData ?? []) as { id: string; name: string; business_name?: string; client_id: string; status: string }[];
     const clientName = new Map((cliData ?? []).map((c: { id: string; company_name: string }) => [c.id, c.company_name]));
     const ids = services.map(s => s.id);
+
+    // Monitores de Kuma (ya los refresca sync-kuma): puertos NAT / servicios publicados.
+    const svcById = new Map(services.map(s => [s.id, s]));
+    const kumaRows: KumaRow[] = ((kumaData ?? []) as { monitor_id: number; name: string | null; type: string; status: number; status_since: string | null; uptime_24: number | string | null; service_id: string | null }[])
+      .map(m => {
+        const svc = m.service_id ? svcById.get(m.service_id) : undefined;
+        return {
+          id: m.monitor_id,
+          name: (m.name ?? '').trim() || `Monitor ${m.monitor_id}`,
+          type: m.type,
+          status: m.status,
+          since: m.status_since ?? undefined,
+          uptime24: m.uptime_24 == null ? null : Number(m.uptime_24),
+          site: svc ? (clientName.get(svc.client_id) ?? '') : '',
+        };
+      })
+      .sort((a, b) => kumaRank(a) - kumaRank(b) || (a.uptime24 ?? 1) - (b.uptime24 ?? 1) || a.name.localeCompare(b.name));
+    setKuma(kumaRows);
 
     const { data } = ids.length
       ? await supabase.from('service_heartbeats').select('service_id, payload, received_at')
@@ -199,6 +230,7 @@ export function CriticalDevicesView() {
   useEffect(() => { load(); }, [load]);
 
   const totalDown = useMemo(() => sites.reduce((n, s) => n + s.down, 0), [sites]);
+  const kumaDown = useMemo(() => kuma.filter(m => m.status === 0).length, [kuma]);
 
   if (loading) return <div className="text-center py-12 text-gray-400 text-sm">Cargando equipos críticos…</div>;
 
@@ -319,6 +351,44 @@ export function CriticalDevicesView() {
           );
         })}
       </div>
+
+      {kuma.length > 0 && (
+        <div className="space-y-2 pt-1">
+          <div className="flex items-center gap-1.5 text-sm font-semibold text-gray-800">
+            <Activity className="w-4 h-4 text-gray-400" /> Servicios publicados · Kuma
+            <span className="font-normal text-gray-400">{kuma.length}</span>
+            {kumaDown > 0 && <span className="text-red-600 font-medium">· {kumaDown} caído{kumaDown === 1 ? '' : 's'}</span>}
+          </div>
+          <p className="text-xs text-gray-400">Puertos NAT y servicios que Uptime Kuma chequea desde afuera. Se refresca solo cada 5 min.</p>
+          <div className="grid gap-1.5 sm:grid-cols-2">
+            {kuma.map(m => {
+              const st = kumaStatus(m.status);
+              const deg = m.status === 1 && m.uptime24 != null && m.uptime24 < 0.98;
+              return (
+                <div key={m.id} className={`flex items-center gap-2 rounded-md border px-2 py-1.5 text-xs min-w-0 ${
+                  m.status === 0 ? 'bg-red-50 border-red-200' : deg ? 'bg-amber-50 border-amber-100' : 'bg-gray-50 border-gray-100'}`}>
+                  <span className={`shrink-0 ${st.cls}`}>{st.glyph}</span>
+                  <span className="truncate text-gray-800">{m.name}</span>
+                  {m.site && <span className="shrink-0 text-gray-400 truncate">· {m.site}</span>}
+                  {m.status === 0 && m.since && (
+                    <span className="shrink-0 inline-flex items-center gap-0.5 text-[11px] text-red-600" title={`caído desde ${m.since}`}>
+                      <Clock className="w-3 h-3" />{ago(m.since)}
+                    </span>
+                  )}
+                  <span className="ml-auto shrink-0 inline-flex items-center gap-1.5">
+                    {m.uptime24 != null && (
+                      <span className={`tabular-nums ${deg ? 'text-amber-700 font-medium' : 'text-gray-400'}`}>
+                        {(m.uptime24 * 100).toFixed(m.uptime24 < 0.9995 ? 1 : 0)}% 24h
+                      </span>
+                    )}
+                    <span className="rounded border border-gray-200 px-1 text-[10px] text-gray-500 uppercase">{m.type}</span>
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
     </div>
   );
 }
