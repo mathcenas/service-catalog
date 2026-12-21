@@ -14,6 +14,10 @@
 # Un segundo repositorio (ej. otro disco) que reporta a otro servicio del portal (1.5.0):
 #   kopia-report.ps1 -KopiaConfig "C:\Users\X\AppData\Roaming\kopia\repository-2.config" `
 #                    -ServiceId "<id del servicio>" -IngestSecret "<ingest secret de ese servicio>"
+#
+# Varias fuentes del mismo repo a servicios distintos del portal (1.6.0): definir $KOPIA_SOURCE_MAP en
+# config.ps1 (ver ejemplo ahí). Cada source va al primer match por su ruta; lo que no matchea usa
+# $SERVICE_ID/$INGEST_SECRET. Útil cuando un mismo Kopia respalda, p.ej., la NAS y Memory a servicios aparte.
 # =============================================================
 param(
     [string]$KopiaConfig  = "",   # otra conexión de Kopia (archivo .config); vacío = $KOPIA_CONFIG o la de KopiaUI
@@ -28,7 +32,7 @@ if ($ServiceId)    { $SERVICE_ID    = $ServiceId }
 if ($IngestSecret) { $INGEST_SECRET = $IngestSecret }
 [System.Net.WebRequest]::DefaultWebProxy = New-Object System.Net.WebProxy
 
-$SCRIPT_VERSION = "1.5.1"
+$SCRIPT_VERSION = "1.6.0"
 
 try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}
 $OutputEncoding = [System.Text.Encoding]::UTF8
@@ -263,12 +267,24 @@ if (-not $recent) {
     exit 0
 }
 
-# ---------- Headers ----------
-$headers = @{
-    "Content-Type"    = "application/json; charset=utf-8"
-    "apikey"          = $ANON_KEY
-    "Authorization"   = "Bearer $ANON_KEY"
-    "X-Ingest-Secret" = $INGEST_SECRET
+# ---------- Mapeo de source → servicio del portal (config.ps1: $KOPIA_SOURCE_MAP) ----------
+# Permite que la copia de la NAS reporte a un servicio y la de Memory a otro. El primer match por la
+# ruta del source gana; lo que no matchea usa $SERVICE_ID/$INGEST_SECRET (comportamiento anterior).
+$KopiaSourceMap = if (Get-Variable 'KOPIA_SOURCE_MAP' -ErrorAction SilentlyContinue) { @($KOPIA_SOURCE_MAP) } else { @() }
+function Resolve-KopiaTarget([string]$path) {
+    foreach ($m in $KopiaSourceMap) {
+        if (-not $m.match) { continue }
+        try {
+            if ($path -match $m.match) {
+                return @{
+                    service_id = if ($m.service_id) { [string]$m.service_id } else { $SERVICE_ID }
+                    secret     = if ($m.secret)     { [string]$m.secret }     else { $INGEST_SECRET }
+                    match      = [string]$m.match
+                }
+            }
+        } catch { Write-Log "KOPIA_SOURCE_MAP: regex invalida '$($m.match)' - $($_.Exception.Message)" }
+    }
+    return @{ service_id = $SERVICE_ID; secret = $INGEST_SECRET; match = $null }
 }
 
 # ---------- Reportar uno por source ----------
@@ -278,6 +294,13 @@ $byPath = $recent | Group-Object { $_.source.path } | ForEach-Object { $_.Group 
 foreach ($snap in $byPath) {
     $path    = $snap.source.path
     $jobName = "Kopia: $path"
+    $target  = Resolve-KopiaTarget $path
+    $headers = @{
+        "Content-Type"    = "application/json; charset=utf-8"
+        "apikey"          = $ANON_KEY
+        "Authorization"   = "Bearer $ANON_KEY"
+        "X-Ingest-Secret" = $target.secret
+    }
 
     $startDt  = Parse-KopiaDate $snap.startTime
     $endDt    = Parse-KopiaDate $snap.endTime
@@ -301,7 +324,7 @@ foreach ($snap in $byPath) {
     Write-Log "Kopia $status - $jobName - ${duration}s - $sizeBytes bytes"
 
     $body = @{
-        service_id       = $SERVICE_ID
+        service_id       = $target.service_id
         job_name         = $jobName
         status           = $status
         size_bytes       = $sizeBytes
@@ -315,7 +338,7 @@ foreach ($snap in $byPath) {
 
     try {
         Invoke-RestMethod -Uri $INGEST_URL -Method POST -Headers $headers -Body ([Text.Encoding]::UTF8.GetBytes($body)) -ErrorAction Stop | Out-Null
-        Write-Log "  Reporte enviado OK"
+        Write-Log "  Reporte enviado OK - servicio $($target.service_id)$(if ($target.match) { " (match '$($target.match)')" })"
     } catch {
         Write-Log "  ERROR al enviar: $_"
     }

@@ -42,6 +42,15 @@ Antes de armar nada, conseguí esto. Si el usuario ya lo dijo, no lo vuelvas a p
 
 Generá los archivos de configuración ya completos con los IDs y secrets del paso 1. **Nunca** los escribas dentro del repo ni los commitees: van en el scratchpad o como texto en la respuesta, y el usuario los copia al equipo.
 
+### Nombres de los jobs de backup (cadencia)
+El panel calcula "vencido" **por job** y saca la cadencia del **nombre del job** (`backupSchedule.ts` / `backupGroups.ts`). Convención: **arrancar el nombre con la frecuencia** — `Diario - …`, `Semanal - …`, `Mensual - …`, `Anual - …`, `Cada hora - …`, o `Clon`/`Sync` para un clonado (no es respaldo: no lleva frecuencia). Al inicio porque:
+- Para el **vencimiento**, la palabra vale en cualquier parte del nombre.
+- Para la **etiqueta de frecuencia que ve el cliente**, tiene que ir **al inicio**.
+
+Tolerancias: Diario ~26 h · Semanal ~8 días · Mensual ~32 días · Anual ~370 días.
+
+**Copia offline / air-gapped (disco que se rota):** nombrarla `Mensual - …` y **rotarla dentro de los 30 días**. Si pasa de 30 días sin correr habiendo jobs más nuevos, el auto-retiro (`isRetiredJob`) la **esconde** del panel (la toma por job dado de baja). Para rotación más espaciada o irregular haría falta una clase "offline" dedicada (sin vencimiento por edad ni auto-retiro), todavía no implementada.
+
 ### Servidor Windows
 - Carpeta `C:\Scripts\`. Bajar `update-scripts.ps1` y correrlo una vez: instala los scripts y después se actualiza solo cada 48 h (solo vuelve a ejecutar los que ya estaban instalados).
 - `config.ps1` (ASCII, sin acentos ni BOM): `$ANON_KEY`, `$SERVICE_ID`, `$INGEST_SECRET`; `$CHECK_RDP/$CHECK_SMART/$CHECK_SPEEDTEST` en `$false` donde no aplique (VMs sin SMART); `$EXTRA_HEALTH_SERVICES`; Kuma push si hay.
@@ -102,7 +111,8 @@ Ver `scripts/mikrotik/README.md`. Orden:
 | ACL con carpetas del Windows en el servicio del NAS | `smb-check` con `$SMB_PATH = "Z:"` (versión < 1.1.0) | Actualizar y usar ruta UNC |
 | "Ruta no encontrada" en la tarea | Unidad mapeada que no existe para SYSTEM | Ruta UNC en `$SMB_PATH` |
 | Dos system-health reportando en el mismo server | Se instalaron los dos scripts | Dejar uno solo y borrar la tarea del otro |
-| Backup "vencido" con backup semanal | Frecuencia esperada sin cargar (default 26 h) | Cargar la frecuencia en el servicio |
+| Backup "vencido" con backup semanal | Frecuencia esperada sin cargar (default 26 h) | Nombrar el job `Semanal - …` (lo más preciso, por job) o cargar la frecuencia en el servicio |
+| Copia offline desaparece del panel | +30 días sin correr → auto-retiro la esconde | Rotar dentro de 30 días y nombrarla `Mensual - …`; si no, implementar la clase "offline" |
 | Cron del portal da 401 | Vault (`cron_anon_key`) con valor mal cargado | `vault.update_secret` con la anon key real |
 | Router en el mapa como "Nunca reportó" | `mk-monitor.sh` < 1.1.0 (no mandaba heartbeat) | Actualizar `mk-monitor.sh` |
 
