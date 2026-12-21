@@ -88,6 +88,12 @@ $KOPIA_TASK_USER   = ""      # usuario de Windows de KopiaUI (ej. "PC"): setup-s
 $KOPIA_REPORT_TIME = "19:30" # hora de la tarea de Kopia (despues del snapshot diario)
 # $KOPIA_EXE    = "C:\Users\PC\AppData\Local\Programs\KopiaUI\resources\server\kopia.exe"  # si la tarea corre con otro usuario
 # $KOPIA_CONFIG = "C:\Users\PC\AppData\Roaming\kopia\repository.config"
+# Reportar cada fuente de Kopia a un servicio distinto del portal (segun su ruta). El primer match
+# gana; lo que no matchea usa $SERVICE_ID/$INGEST_SECRET. 'match' es una regex sobre la ruta del source.
+# $KOPIA_SOURCE_MAP = @(
+#   @{ match = '\\NAS\\|\\\\nas';  service_id = '<id del servicio NAS>';    secret = '<ingest secret NAS>' }
+#   @{ match = 'Memory|contab';    service_id = '<id del servicio Memory>'; secret = '<ingest secret Memory>' }
+# )
 $CPU_WATCH_ENABLED   = $false   # cpu-watch.ps1: vigilar picos de CPU en una franja (setup-scheduled-tasks registra la tarea)
 $CPU_WATCH_START     = "12:30"
 $CPU_WATCH_END       = "15:30"
