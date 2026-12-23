@@ -810,12 +810,29 @@ function DailyOpsPanel({
       });
     }
 
+    // 5. Trabajos de backup fallidos o atrasados aunque otro trabajo del mismo servicio esté bien
+    //    (los calcula sync-alert-tickets, una alerta por trabajo)
+    const { data: tk } = await supabase.from('alert_tickets').select('alert_key, title, detail, tt_task_id, tt_error, opened_at').eq('status', 'open');
+    for (const t of tk ?? []) {
+      const m = /^backup-job:([0-9a-f-]{36}):(.+)$/.exec(t.alert_key);
+      const svc = m && active.find(s => s.id === m[1]);
+      if (!m || !svc) continue;
+      const failed = t.title.startsWith('Backup fallido');
+      // La falla del último backup del servicio ya está en la lista
+      if (failed && failedIds.has(svc.id) && latestFail[svc.id]?.job_name === m[2]) continue;
+      result.push({
+        id: t.alert_key, kind: 'backup', severity: failed ? 'urgent' : 'high', ...base(svc),
+        detail: failed ? 'Trabajo fallido' : 'Trabajo atrasado',
+        when: t.opened_at,
+        tag: m[2],
+      });
+    }
+
     result.sort((a, b) =>
       SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity] ||
       (a.when && b.when ? a.when.localeCompare(b.when) : 0)
     );
     setItems(result);
-    const { data: tk } = await supabase.from('alert_tickets').select('alert_key, tt_task_id, tt_error, opened_at').eq('status', 'open');
     setTickets(Object.fromEntries((tk ?? []).map(t => [t.alert_key, t])));
     setLoading(false);
   // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -901,7 +918,10 @@ function DailyOpsPanel({
                           </span>
                         )}
                         {(() => {
-                          const key = item.id.startsWith('backup-') ? `backup:${item.id.replace(/^backup-(fail|stale)-/, '')}`
+                          const key = item.id.startsWith('backup-job:') ? item.id
+                            // El ticket de una falla es el del trabajo que falló; el del servicio, si no tiene trabajo propio
+                            : item.id.startsWith('backup-fail-') && tickets[`backup-job:${item.serviceId}:${item.tag}`] ? `backup-job:${item.serviceId}:${item.tag}`
+                            : item.id.startsWith('backup-') ? `backup:${item.id.replace(/^backup-(fail|stale)-/, '')}`
                             : item.id.startsWith('no-hb-') ? `signal:${item.id.slice(6)}`
                             : item.id.startsWith('ops-') ? `ops:${item.id.slice(4)}` : null;
                           const t = key ? tickets[key] : undefined;

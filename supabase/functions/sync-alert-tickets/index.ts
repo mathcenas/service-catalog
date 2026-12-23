@@ -39,6 +39,8 @@ type Kind = "backup" | "signal" | "ops" | "health" | "power";
 type Alert = {
   key: string; kind: Kind; userId: string; clientId: string | null; serviceId: string;
   title: string; detail: string; priority: "low" | "medium" | "high";
+  covered?: boolean;   // ya la cuenta otra alerta: no abre ticket nuevo, pero tampoco cierra el que esté abierto
+  failJob?: string | null;   // alerta del servicio por un backup fallido: de qué trabajo es
   issues?: string[];   // problemas sueltos (salud del equipo): para avisar en la tarea qué apareció o se resolvió
 };
 
@@ -63,9 +65,19 @@ const healthUnknown = new Set<string>();
 // puede cerrarse aunque el equipo no mande system-health (ej. un NAS o una PC que solo corre kopia-report)
 const tailscaleKnown = new Set<string>();
 
-async function currentAlerts(): Promise<Alert[]> {
+// Backups por trabajo: si no se pudo leer el estado, ningún ticket de trabajo se cierra en este chequeo
+let jobsUnknown = false;
+// Tickets que se cierran sin horas porque el trabajo dejó de controlarse (no porque se haya arreglado): clave → motivo
+const jobGone = new Map<string, string>();
+// Ticket del servicio ("backup:<id>") que en realidad es de un trabajo: pasa a la clave del trabajo
+const rekey = new Map<string, string>();
+
+async function currentAlerts(openKeys: Set<string>): Promise<Alert[]> {
   healthUnknown.clear();
   tailscaleKnown.clear();
+  jobsUnknown = false;
+  jobGone.clear();
+  rekey.clear();
   const { data: services } = await supabase
     .from("services")
     .select("id, name, business_name, client_id, user_id, status, operational_status, telemetry_enabled, last_backup_at, backup_max_age_hours, site_id, critical, specifications")
@@ -93,7 +105,7 @@ async function currentAlerts(): Promise<Alert[]> {
     if (maxAge === null) continue;
     const fail = lastFail[s.id];
     if (fail && !(s.last_backup_at && new Date(s.last_backup_at) > new Date(fail.backed_up_at))) {
-      alerts.push({ ...base(s), key: `backup:${s.id}`, kind: "backup", priority: "high",
+      alerts.push({ ...base(s), key: `backup:${s.id}`, kind: "backup", priority: "high", failJob: fail.job_name,
         title: `Backup fallido — ${name(s)}`,
         detail: `Último backup fallido el ${fmtUY(fail.backed_up_at)}${fail.job_name ? ` (${fail.job_name})` : ""}.` });
       continue;
@@ -105,7 +117,23 @@ async function currentAlerts(): Promise<Alert[]> {
         detail: `Sin backup hace ${h} h (frecuencia ${FREQUENCY_LABEL[maxAge] ?? `cada ${maxAge} h`}). Último: ${fmtUY(s.last_backup_at)}.` });
     }
   }
-  alerts.push(...await backupJobAlerts(active, new Set(alerts.map(a => a.serviceId))));
+  // Cada trabajo tiene su propia alerta: que uno falle no tapa ni cierra la de otro (RMI, 12/2026: el ticket
+  // de una Kopia parada se cerraba como "Resuelto" cada vez que fallaba Cobian en el mismo servicio)
+  const jobAlerts = await backupJobAlerts(active, openKeys);
+  const jobKeys = new Set(jobAlerts.map(a => a.key));
+  for (let i = alerts.length - 1; i >= 0; i--) {
+    const a = alerts[i];
+    if (a.failJob === undefined) {
+      // Vencido: no reporta ningún trabajo. Un solo ticket por el servicio, sin abrir uno por trabajo
+      for (const j of jobAlerts) if (j.serviceId === a.serviceId) j.covered = true;
+    } else if (a.failJob && jobKeys.has(`backup-job:${a.serviceId}:${a.failJob}`)) {
+      rekey.set(a.key, `backup-job:${a.serviceId}:${a.failJob}`);
+      alerts.splice(i, 1);
+    } else if (a.failJob && JOB_SKIP.test(a.failJob) && jobAlerts.some(j => j.serviceId === a.serviceId)) {
+      a.covered = true;   // el resumen repite la falla de un trabajo que ya tiene su alerta
+    }
+  }
+  alerts.push(...jobAlerts);
 
   // Dejó de reportar: telemetría activada, reportó alguna vez y no reporta hace SIGNAL_HOURS
   // Último reporte de cada servicio con una consulta por servicio (limit 1). Antes se pedían todos
@@ -188,10 +216,11 @@ async function currentAlerts(): Promise<Alert[]> {
 // noches mientras otro trabajo sale bien. Acá cada trabajo se compara con su propia frecuencia.
 const JOB_RETIRED_DAYS = 14;  // sin correr hace más: dado de baja o renombrado (la alerta del servicio cubre el silencio total)
 const JOB_FAILED_HOURS = 72;
+const JOB_KEY = /^backup-job:([0-9a-f-]{36}):(.+)$/;
 const JOB_SKIP =/^veeam\s*-\s*resumen diario\b|^Copia física/i;   // resúmenes que repiten otros trabajos; copias manuales
-async function backupJobAlerts(active: any[], serviceHasAlert: Set<string>): Promise<Alert[]> {
+async function backupJobAlerts(active: any[], openKeys: Set<string>): Promise<Alert[]> {
   const { data, error } = await supabase.rpc("backup_job_status", { p_days: 35 });
-  if (error) { console.error("[sync-alert-tickets] backup_job_status:", error.message); return []; }
+  if (error) { console.error("[sync-alert-tickets] backup_job_status:", error.message); jobsUnknown = true; return []; }
   const rows = (data ?? []) as { service_id: string; job_name: string; last_at: string; last_status: string;
     expected_h: number | null; run_days: number; median_gap_h: number | null; last_failed_at: string | null }[];
   const byId = new Map(active.map(s => [s.id, s]));
@@ -202,17 +231,33 @@ async function backupJobAlerts(active: any[], serviceHasAlert: Set<string>): Pro
     const k = `${s.client_id}|${r.job_name}`;
     if ((newestByClientJob.get(k) ?? "") < r.last_at) newestByClientJob.set(k, r.last_at);
   }
+  // El mismo trabajo con más detalle en el nombre y una corrida buena más nueva: "Daily · NASFiles" (destino sin
+  // montar) → "Daily · NASFiles → Mayo2025"; "Veeam - X" (falló entero) → "Veeam - X · (carpeta)"
+  const okAfter = (r: { service_id: string; job_name: string; last_at: string }, sep: string) => rows.some(o =>
+    o.service_id === r.service_id && o.job_name.startsWith(r.job_name + sep) && o.last_at > r.last_at &&
+    o.last_status !== "failed" && o.last_status !== "error");
+  for (const key of openKeys) {
+    const m = key.match(JOB_KEY);
+    if (!m) continue;
+    const s = byId.get(m[1]);
+    if (!s) jobGone.set(key, "el servicio ya no está activo");
+    else if (s.backup_max_age_hours === 0) jobGone.set(key, "el servicio no controla backups");
+  }
   const out: Alert[] = [];
   for (const r of rows) {
     const s = byId.get(r.service_id);
-    if (!s || serviceHasAlert.has(s.id) || s.backup_max_age_hours === 0 || JOB_SKIP.test(r.job_name)) continue;
+    if (!s || s.backup_max_age_hours === 0 || JOB_SKIP.test(r.job_name)) continue;
+    const jobKey = `backup-job:${s.id}:${r.job_name}`;
     const age = hoursSince(r.last_at);
-    if (age > JOB_RETIRED_DAYS * 24) continue;
-    if (newestByClientJob.get(`${s.client_id}|${r.job_name}`) !== r.last_at) continue;
+    // Con ticket abierto no se da por retirado: un trabajo parado dos semanas sigue siendo un problema
+    if (age > JOB_RETIRED_DAYS * 24 && !openKeys.has(jobKey)) continue;
+    if (newestByClientJob.get(`${s.client_id}|${r.job_name}`) !== r.last_at) { jobGone.set(jobKey, "ahora reporta en otro servicio del cliente"); continue; }
+    if (okAfter(r, " → ")) { jobGone.set(jobKey, "ahora se informa por destino, y esas copias están bien"); continue; }
+    if (okAfter(r, " · ")) continue;
     const label = `${s.business_name || s.name} (${r.job_name})`;
-    const base = { userId: s.user_id, clientId: s.client_id ?? null, serviceId: s.id, key: `backup-job:${s.id}:${r.job_name}`, kind: "backup" as Kind };
-    // Fallido: solo mientras es reciente; un trabajo que falló y no volvió a correr (borrado) pasa a la regla de atrasado
-    if ((r.last_status === "failed" || r.last_status === "error") && age <= JOB_FAILED_HOURS) {
+    const base = { userId: s.user_id, clientId: s.client_id ?? null, serviceId: s.id, key: jobKey, kind: "backup" as Kind };
+    // Fallido: abre ticket solo si es reciente, y el que ya está abierto sigue hasta que haya una corrida buena
+    if ((r.last_status === "failed" || r.last_status === "error") && (age <= JOB_FAILED_HOURS || openKeys.has(jobKey))) {
       out.push({ ...base, priority: "high", title: `Backup fallido — ${label}`,
         detail: `La última corrida del trabajo "${r.job_name}" falló (${fmtUY(r.last_at)}). Otros trabajos del equipo pueden estar bien: este no.` });
       continue;
@@ -239,6 +284,22 @@ async function backupJobAlerts(active: any[], serviceHasAlert: Set<string>): Pro
       detail: `El trabajo "${r.job_name}" corre ${cadence >= 23 && cadence <= 25 ? "una vez por día" : `cada ${Math.round(cadence)} h`}${late !== age ? " (sin contar los días que no corre)" : ""} y no reporta desde el ${fmtUY(r.last_at)} (${Math.round(age)} h).` });
   }
   return out;
+}
+
+// ¿El trabajo volvió a correr bien después de abrirse el ticket? Que la alerta no aparezca no alcanza
+async function jobRecovered(serviceId: string, jobName: string, openedAt: string): Promise<{ records: number; ok: boolean }> {
+  const { data, error } = await supabase.from("service_backups").select("job_name, status, created_at")
+    .eq("service_id", serviceId).order("backed_up_at", { ascending: false }).limit(1000);
+  if (error || !data) return { records: 1, ok: false };
+  const same = (data as any[]).filter(b => b.job_name === jobName);
+  const last = (data as any[]).find(b => b.job_name === jobName || String(b.job_name ?? "").startsWith(jobName + " · "));
+  if (!same.length) {
+    const { count, error: cErr } = await supabase.from("service_backups").select("id", { count: "exact", head: true })
+      .eq("service_id", serviceId).eq("job_name", jobName);
+    if (cErr || count === null) return { records: 1, ok: false };
+    if (!count) return { records: 0, ok: false };
+  }
+  return { records: 1, ok: !!last && !["failed", "error"].includes(last.status) && Date.parse(last.created_at) >= Date.parse(openedAt) };
 }
 
 // Días de la semana en Uruguay: 0 = domingo, 6 = sábado
@@ -459,11 +520,22 @@ const corsHeaders = {
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response(null, { status: 200, headers: corsHeaders });
   const now = new Date().toISOString();
-  const alerts = await currentAlerts();
+  const { data: openRows, error: openErr } = await supabase.from("alert_tickets").select("*").eq("status", "open");
+  if (openErr) return new Response(JSON.stringify({ error: openErr.message }), { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } });
+  const open = new Map((openRows ?? []).map((r: any) => [r.alert_key, r]));
+  const alerts = await currentAlerts(new Set(open.keys()));
   const byKey = new Map(alerts.map(a => [a.key, a]));
 
-  const { data: openRows } = await supabase.from("alert_tickets").select("*").eq("status", "open");
-  const open = new Map((openRows ?? []).map((r: any) => [r.alert_key, r]));
+  // El ticket del servicio pasa a ser el del trabajo que falla (misma tarea en Task Tracker)
+  for (const [from, to] of rekey) {
+    const row = open.get(from);
+    if (!row) continue;
+    if (open.has(to)) { jobGone.set(from, "sigue en el ticket de ese trabajo"); continue; }
+    const { error } = await supabase.from("alert_tickets").update({ alert_key: to }).eq("id", row.id);
+    if (error) { jobGone.delete(from); byKey.set(from, byKey.get(to)!); continue; }
+    row.alert_key = to;
+    open.delete(from); open.set(to, row);
+  }
   const { data: pendingRows } = await supabase.from("alert_tickets").select("*").eq("status", "pending");
   const pending = new Map((pendingRows ?? []).map((r: any) => [r.alert_key, r]));
   const result = { alerts: alerts.length, opened: 0, reopened: 0, pending: 0, still_open: 0, notes: 0, resolved: 0, waiting_to_resolve: 0, errors: [] as string[] };
@@ -472,6 +544,7 @@ Deno.serve(async (req) => {
   for (const a of alerts) {
     const row = open.get(a.key);
     if (!row) {
+      if (a.covered) continue;
       // Problema de equipo visto por primera vez: esperar al chequeo siguiente antes de abrir tarea
       const pend = pending.get(a.key);
       if (a.kind === "health" && !pend) {
@@ -560,6 +633,18 @@ Deno.serve(async (req) => {
     // Sin reporte: sigue abierta tal cual. Tailscale se mira con su propio dato (system-health o el de kopia-report)
     if (String(row.alert_key).startsWith("tailscale:") ? !tailscaleKnown.has(row.service_id)
       : row.kind === "health" && healthUnknown.has(row.service_id)) continue;
+    // Ticket de un trabajo: se cierra si volvió a correr bien, se dio de baja o dejó de controlarse
+    const gone = jobGone.get(row.alert_key);
+    const jm = String(row.alert_key).match(JOB_KEY);
+    let retiredJob = false;
+    if (jm && !gone) {
+      const rec = jobsUnknown ? { records: 1, ok: false } : await jobRecovered(jm[1], jm[2], row.opened_at);
+      retiredJob = rec.records === 0;
+      if (!retiredJob && !rec.ok) {
+        if (row.clear_count) await supabase.from("alert_tickets").update({ clear_count: 0 }).eq("id", row.id);
+        continue;
+      }
+    }
     const clear = (row.clear_count ?? 0) + 1;
     if (clear < CLEAR_CHECKS_TO_RESOLVE) {
       await supabase.from("alert_tickets").update({ clear_count: clear }).eq("id", row.id);
@@ -572,16 +657,10 @@ Deno.serve(async (req) => {
     // mano, actualización…). Se carga 1 h si la tarea no tiene horas; las cargadas a mano no se tocan.
     // Trabajo de respaldo dado de baja (ya no queda ningún registro con ese nombre, ej. se borraron los
     // de un trabajo eliminado o renombrado): no se arregló nada, no se cargan horas.
-    let retiredJob = false;
-    const jm = String(row.alert_key).match(/^backup-job:([0-9a-f-]{36}):(.+)$/);
-    if (jm) {
-      const { count } = await supabase.from("service_backups").select("id", { count: "exact", head: true })
-        .eq("service_id", jm[1]).eq("job_name", jm[2]);
-      retiredJob = (count ?? 0) === 0;
-    }
-    const workHours = !retiredJob && openH > WORKED_AFTER_HOURS ? 1 : 0;
+    const workHours = !retiredJob && !gone && openH > WORKED_AFTER_HOURS ? 1 : 0;
     const note = retiredJob
       ? `Cerrado: el trabajo "${jm![2]}" se dio de baja (ya no reporta y se quitó su historial). Abierta el ${fmtUY(row.opened_at)}. Sin horas. Cierre automático de Service Catalog.`
+      : gone ? `Cerrado: ${gone}. Abierta el ${fmtUY(row.opened_at)}. Sin horas. Cierre automático de Service Catalog.`
       : `Resuelto: la alerta desapareció. Abierta el ${fmtUY(row.opened_at)}, última vez vista el ${fmtUY(row.last_seen_at)} (estuvo abierta ${openFor}).${workHours ? " Se cargó 1 h de trabajo." : ""} Cierre automático de Service Catalog.`;
     if (row.tt_task_id && TT_API_KEY && TT_BASE) {
       const r = await resolveTaskInTracker(row.tt_task_id, note, TT_API_KEY, TT_BASE, workHours || undefined);
