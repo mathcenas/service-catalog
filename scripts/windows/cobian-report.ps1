@@ -109,6 +109,14 @@ function Send-BackupReport($status, $jobName, $tasks, $totalBytes, $totalSeconds
     Invoke-Kuma -Status $(if ($status -eq 'failed') { 'down' } elseif ($status -eq 'warning') { 'warn' } else { 'up' }) -Msg $jobName
 }
 
+# Windows en español escribe "14,12 GB": con la coma el tamaño quedaba siempre en 0 (1.5.1).
+# El último separador es el decimal; los anteriores, de miles.
+function ConvertTo-LogNumber($text) {
+    $i = $text.LastIndexOfAny([char[]]'.,')
+    if ($i -ge 0) { $text = ($text.Substring(0, $i) -replace '[\.,]', '') + '.' + $text.Substring($i + 1) }
+    return [double]::Parse($text, [Globalization.CultureInfo]::InvariantCulture)
+}
+
 function Parse-TaskBlock($block) {
     # Nombre de la task — aparece al inicio: Backing up the task "Files-task"
     $taskNameMatch = [regex]::Match($block, 'Backing up the task "([^"]+)"')
@@ -123,10 +131,10 @@ function Parse-TaskBlock($block) {
     }
 
     # Stats globales del bloque
-    $statsMatch = [regex]::Match($block, 'Processed files:\s*(\d+).*?Backed up files:\s*(\d+).*?Backup size:\s*([\d\.]+)\s*(MB|GB|KB|TB)')
+    $statsMatch = [regex]::Match($block, 'Processed files:\s*(\d+).*?Backed up files:\s*(\d+).*?Backup size:\s*([\d\.,]+)\s*(MB|GB|KB|TB)')
     $processedFiles = if ($statsMatch.Success) { [int]$statsMatch.Groups[1].Value } else { 0 }
     $backedUpFiles  = if ($statsMatch.Success) { [int]$statsMatch.Groups[2].Value } else { 0 }
-    $sizeValue      = if ($statsMatch.Success) { [double]$statsMatch.Groups[3].Value } else { 0 }
+    $sizeValue      = if ($statsMatch.Success) { ConvertTo-LogNumber $statsMatch.Groups[3].Value } else { 0 }
     $sizeUnit       = if ($statsMatch.Success) { $statsMatch.Groups[4].Value } else { "MB" }
     $totalSizeBytes = switch ($sizeUnit) {
         "KB" { [long]($sizeValue * 1KB) }
@@ -189,6 +197,9 @@ function Parse-TaskBlock($block) {
         })
     }
 
+    # Cobian informa el tamaño sumando todos los destinos: se reparte entre los que copiaron
+    $okDrives = @($destDrives | Where-Object { $failedDrives -notcontains $_ })
+
     # Construir un resultado por destino
     $results = @()
     foreach ($drive in ($destDrives + $failedDrives | Select-Object -Unique | Sort-Object)) {
@@ -201,8 +212,8 @@ function Parse-TaskBlock($block) {
                       elseif ($accessDeniedCount -gt 0) { "warning" }
                       else { "success" }
 
-        # Tamaño: destinos fallidos (disco lleno) no transfirieron datos
-        $destSize = if ($isDiskFull) { 0 } else { [long]($totalSizeBytes / [math]::Max(($destDrives | Where-Object { $diskFullDrives -notcontains $_ }).Count, 1)) }
+        # Tamaño: los destinos fallidos (disco lleno o que no está) no recibieron datos
+        $destSize = if ($isFailed) { 0 } else { [long]($totalSizeBytes / [math]::Max($okDrives.Count, 1)) }
 
         $destDetails = if ($isDiskFull)                  { "Disco lleno — backup no completado ($errorCount errores)" }
                        elseif ($isFailed)                { "Destino con errores de escritura" }
