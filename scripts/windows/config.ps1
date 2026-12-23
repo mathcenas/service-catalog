@@ -91,6 +91,7 @@ $CHECKPOINT_MAX_DAYS = 7            # dias para considerar viejo un punto de con
 $CHECKPOINT_IGNORE   = "*_replica,*replica*"   # VMs a ignorar (las replicas usan puntos de control a proposito)
 $CHECK_KOPIA_MAINTENANCE   = $true  # kopia-report: revisar que el mantenimiento del repositorio corra
 $KOPIA_MAINTENANCE_MAX_DAYS = 3      # dias sin mantenimiento completo para avisar
+$KOPIA_MAX_FILE_ERRORS = 10          # hasta esta cantidad de archivos sin leer (abiertos) es advertencia; mas es fallido (0 = siempre fallido)
 $KOPIA_TASK_USER   = ""      # usuario de Windows de KopiaUI (ej. "PC"): setup-scheduled-tasks registra la tarea de Kopia con ese usuario
 $KOPIA_REPORT_TIME = "19:30" # hora de la tarea de Kopia (despues del snapshot diario)
 # $KOPIA_EXE    = "C:\Users\PC\AppData\Local\Programs\KopiaUI\resources\server\kopia.exe"  # si la tarea corre con otro usuario

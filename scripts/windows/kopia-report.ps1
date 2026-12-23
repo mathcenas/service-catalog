@@ -32,7 +32,11 @@ if ($ServiceId)    { $SERVICE_ID    = $ServiceId }
 if ($IngestSecret) { $INGEST_SECRET = $IngestSecret }
 [System.Net.WebRequest]::DefaultWebProxy = New-Object System.Net.WebProxy
 
-$SCRIPT_VERSION = "1.6.1"
+$SCRIPT_VERSION = "1.7.0"
+
+# 1.7.0: unos pocos archivos sin leer (abiertos por un usuario) son advertencia, no backup fallido: el resto
+# de la copia está. Más que $KOPIA_MAX_FILE_ERRORS (config.ps1, 10 por defecto; 0 = cualquier error es fallido)
+$MaxFileErrors = if (Get-Variable 'KOPIA_MAX_FILE_ERRORS' -ErrorAction SilentlyContinue) { [int]$KOPIA_MAX_FILE_ERRORS } else { 10 }
 
 try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}
 $OutputEncoding = [System.Text.Encoding]::UTF8
@@ -330,7 +334,7 @@ foreach ($snap in $byPath) {
     $errorCount = 0
     try { $errorCount = [int]($snap.stats.errorCount) } catch {}
 
-    $status     = if ($errorCount -gt 0) { "failed" } else { "success" }
+    $status     = if ($errorCount -gt $MaxFileErrors) { "failed" } elseif ($errorCount -gt 0) { "warning" } else { "success" }
     $backedUpAt = $endDt.ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
     $details    = "id=$($snap.id) files=$($snap.stats.fileCount + $snap.stats.cachedFiles) errors=$errorCount"
     $everyHours = Get-KopiaIntervalHours $path
