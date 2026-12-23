@@ -7,6 +7,9 @@
 #   pwsh.exe ... -File "C:\Scripts\cobian-backfill.ps1" -Days 60   # últimos 60 días
 #   pwsh.exe ... -File "C:\Scripts\cobian-backfill.ps1" -DryRun     # muestra sin enviar
 #
+# Los días que ya están cargados no se duplican: se les corrige el tamaño y la
+# duración (1.3.0).
+#
 # Requiere: config.ps1 en la misma carpeta.
 # =============================================================
 
@@ -19,7 +22,7 @@ param(
 try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor 3072 } catch {}   # TLS 1.2 (Windows 7 / 2008 R2 arrancan con TLS 1.0)
 [System.Net.WebRequest]::DefaultWebProxy = New-Object System.Net.WebProxy
 
-$SCRIPT_VERSION = "1.2.4"
+$SCRIPT_VERSION = "1.3.0"
 
 try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}
 $OutputEncoding = [System.Text.Encoding]::UTF8
@@ -36,11 +39,20 @@ function Write-Log($msg) {
     Write-Host $line
 }
 
+# Servicio al que se reporta: $COBIAN_* si están los dos, si no el de la carpeta compartida
+$TargetServiceId = $SMB_SERVICE_ID
+$TargetSecret    = $SMB_INGEST_SECRET
+if ((Get-Variable 'COBIAN_SERVICE_ID' -ErrorAction SilentlyContinue) -and $COBIAN_SERVICE_ID -and
+    (Get-Variable 'COBIAN_INGEST_SECRET' -ErrorAction SilentlyContinue) -and $COBIAN_INGEST_SECRET) {
+    $TargetServiceId = $COBIAN_SERVICE_ID
+    $TargetSecret    = $COBIAN_INGEST_SECRET
+}
+
 $headers = @{
     "Content-Type"    = "application/json; charset=utf-8"
     "apikey"          = $ANON_KEY
     "Authorization"   = "Bearer $ANON_KEY"
-    "X-Ingest-Secret" = $SMB_INGEST_SECRET
+    "X-Ingest-Secret" = $TargetSecret
 }
 
 # Cobian escribe el log en UTF-16 y lo deja abierto mientras corre: se abre compartido
@@ -85,7 +97,7 @@ function Send-BackupReport($status, $jobName, $tasks, $totalBytes, $totalSeconds
     })
 
     $body = @{
-        service_id       = $SMB_SERVICE_ID
+        service_id       = $TargetServiceId
         job_name         = $jobName
         status           = $status
         size_bytes       = $totalBytes
@@ -93,10 +105,11 @@ function Send-BackupReport($status, $jobName, $tasks, $totalBytes, $totalSeconds
         details          = $detailsJson
         backed_up_at     = $backedUpAt
         script_version   = $SCRIPT_VERSION
+        backfill         = $true   # si ese día ya está cargado, corrige tamaño y duración
     } | ConvertTo-Json -Compress -Depth 5
 
     if ($DryRun) {
-        Write-Log "  [DRY-RUN] [$status] $jobName — backed_up_at: $backedUpAt"
+        Write-Log "  [DRY-RUN] [$status] $jobName — $([math]::Round($totalBytes / 1GB, 2)) GB, $([math]::Round($totalSeconds / 60)) min — $backedUpAt"
         return
     }
     try {
@@ -107,10 +120,20 @@ function Send-BackupReport($status, $jobName, $tasks, $totalBytes, $totalSeconds
     }
 }
 
+# Windows en español escribe "14,12 GB": con la coma el tamaño quedaba siempre en 0 (1.5.1).
+# El último separador es el decimal; los anteriores, de miles.
+function ConvertTo-LogNumber($text) {
+    $i = $text.LastIndexOfAny([char[]]'.,')
+    if ($i -ge 0) { $text = ($text.Substring(0, $i) -replace '[\.,]', '') + '.' + $text.Substring($i + 1) }
+    return [double]::Parse($text, [Globalization.CultureInfo]::InvariantCulture)
+}
+
 function Parse-TaskBlock($block) {
+    # Nombre de la task — aparece al inicio: Backing up the task "Files-task"
     $taskNameMatch = [regex]::Match($block, 'Backing up the task "([^"]+)"')
     $taskName = if ($taskNameMatch.Success) { $taskNameMatch.Groups[1].Value } else { "Unknown" }
 
+    # Timestamp de inicio
     $startMatch = [regex]::Match($block, '(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}) Backing up the task')
     $backedUpAt = if ($startMatch.Success) {
         [datetime]::ParseExact($startMatch.Groups[1].Value, 'yyyy-MM-dd HH:mm:ss', $null).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
@@ -118,9 +141,11 @@ function Parse-TaskBlock($block) {
         (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
     }
 
-    $statsMatch = [regex]::Match($block, 'Processed files:\s*(\d+).*?Backed up files:\s*(\d+).*?Backup size:\s*([\d\.]+)\s*(MB|GB|KB|TB)')
+    # Stats globales del bloque
+    $statsMatch = [regex]::Match($block, 'Processed files:\s*(\d+).*?Backed up files:\s*(\d+).*?Backup size:\s*([\d\.,]+)\s*(MB|GB|KB|TB)')
+    $processedFiles = if ($statsMatch.Success) { [int]$statsMatch.Groups[1].Value } else { 0 }
     $backedUpFiles  = if ($statsMatch.Success) { [int]$statsMatch.Groups[2].Value } else { 0 }
-    $sizeValue      = if ($statsMatch.Success) { [double]$statsMatch.Groups[3].Value } else { 0 }
+    $sizeValue      = if ($statsMatch.Success) { ConvertTo-LogNumber $statsMatch.Groups[3].Value } else { 0 }
     $sizeUnit       = if ($statsMatch.Success) { $statsMatch.Groups[4].Value } else { "MB" }
     $totalSizeBytes = switch ($sizeUnit) {
         "KB" { [long]($sizeValue * 1KB) }
@@ -130,6 +155,7 @@ function Parse-TaskBlock($block) {
         default { 0 }
     }
 
+    # Duración total
     $errMatch = [regex]::Match($block, 'Number of errors:\s*(\d+).*?Time elapsed:\s*(\d+)\s*hours?,\s*(\d+)\s*minutes?,\s*(\d+)\s*seconds?')
     $errorCount      = if ($errMatch.Success) { [int]$errMatch.Groups[1].Value } else { 0 }
     $durationSeconds = if ($errMatch.Success) {
@@ -138,20 +164,29 @@ function Parse-TaskBlock($block) {
 
     $hasEnded = $block -match '\*\* Backup for the task .+ has ended \*\*'
 
+    # ── Parsear por destino ──────────────────────────────────────────────────
+    # Cada destino aparece como: Backing up "..." to "X:\ruta\..."
+    # Extraemos todas las letras de unidad únicas mencionadas como destino
     $destDrives = [regex]::Matches($block, 'to "([A-Za-z]):\\') |
         ForEach-Object { $_.Groups[1].Value.ToUpper() } |
         Select-Object -Unique
 
+    # Destinos con errores de creación de directorio (disco lleno, ruta no existe, etc.)
+    # Formato: "V:\ruta" couldn't be created: (112) mensaje: [V:\ruta]
     $failedDrives = [regex]::Matches($block, '"([A-Za-z]):\\[^"]*" couldn''t be created') |
         ForEach-Object { $_.Groups[1].Value.ToUpper() } |
         Select-Object -Unique
 
+    # Errores de acceso denegado (copia o listado de directorio fuente)
+    # Se asocian a los destinos del bloque completo ya que ocurren al leer la fuente
+    $accessDeniedCount = ([regex]::Matches($block, 'Acceso denegado|Access is denied|\(5\) Acceso') | Measure-Object).Count
+
+    # Disco lleno por destino — línea: "V:\ruta..." couldn't be created: (112) Espacio en disco insuficiente
     $diskFullDrives = [regex]::Matches($block, '"([A-Za-z]):\\[^"]*" couldn''t be created:[^`n]*(?:Espacio en disco insuficiente|insufficient disk space|not enough space|112)') |
         ForEach-Object { $_.Groups[1].Value.ToUpper() } |
         Select-Object -Unique
 
-    $accessDeniedCount = ([regex]::Matches($block, 'Acceso denegado|Access is denied|\(5\) Acceso') | Measure-Object).Count
-
+    # Si no se detectaron destinos, caer en modo legacy (un solo reporte global)
     if ($destDrives.Count -eq 0) {
         $diskFull = $block -match 'Espacio en disco insuficiente|insufficient disk space|not enough space|\(112\)'
         $pathFail = $block -match "couldn't be created.*?\(3\)|El sistema no puede encontrar la ruta"
@@ -159,7 +194,7 @@ function Parse-TaskBlock($block) {
                   elseif ($diskFull)  { "failed" }
                   elseif ($pathFail -or ($errorCount -gt 0)) { "warning" }
                   else { "success" }
-        $sizeMB  = [math]::Round($totalSizeBytes / 1MB, 1)
+        $sizeMB = [math]::Round($totalSizeBytes / 1MB, 1)
         $details = "$backedUpFiles archivos — ${sizeMB} MB"
         if ($errorCount -gt 0) { $details += " — $errorCount errores" }
         return @([PSCustomObject]@{
@@ -173,6 +208,10 @@ function Parse-TaskBlock($block) {
         })
     }
 
+    # Cobian informa el tamaño sumando todos los destinos: se reparte entre los que copiaron
+    $okDrives = @($destDrives | Where-Object { $failedDrives -notcontains $_ })
+
+    # Construir un resultado por destino
     $results = @()
     foreach ($drive in ($destDrives + $failedDrives | Select-Object -Unique | Sort-Object)) {
         $isFailed   = $failedDrives -contains $drive
@@ -184,8 +223,8 @@ function Parse-TaskBlock($block) {
                       elseif ($accessDeniedCount -gt 0) { "warning" }
                       else { "success" }
 
-        $okDrives = $destDrives | Where-Object { $diskFullDrives -notcontains $_ }
-        $destSize = if ($isDiskFull) { 0 } else { [long]($totalSizeBytes / [math]::Max($okDrives.Count, 1)) }
+        # Tamaño: los destinos fallidos (disco lleno o que no está) no recibieron datos
+        $destSize = if ($isFailed) { 0 } else { [long]($totalSizeBytes / [math]::Max($okDrives.Count, 1)) }
 
         $destDetails = if ($isDiskFull)                  { "Disco lleno — backup no completado ($errorCount errores)" }
                        elseif ($isFailed)                { "Destino con errores de escritura" }
@@ -197,11 +236,12 @@ function Parse-TaskBlock($block) {
             JobName         = "$taskName → ${drive}:"
             Status          = $destStatus
             SizeBytes       = $destSize
-            DurationSeconds = if ($isDiskFull) { 0 } else { $durationSeconds }
+            DurationSeconds = if ($isFailed) { 0 } else { $durationSeconds }
             Details         = $destDetails
             BackedUpAt      = $backedUpAt
         }
     }
+
     return $results
 }
 
@@ -267,7 +307,12 @@ for ($i = $Days; $i -ge 1; $i--) {
                    else { 'success' }
 
     $totalBytes   = ($taskRows | Measure-Object -Property sizeBytes       -Sum).Sum
-    $totalSeconds = ($taskRows | Measure-Object -Property durationSeconds -Sum).Sum
+    # Cobian informa una sola duración por task, no por destino: se suma una vez por corrida (1.5.1;
+    # antes una copia de 63 min a dos discos figuraba como 127)
+    $totalSeconds = 0
+    $toReport | Group-Object TaskName, BackedUpAt | ForEach-Object {
+        $totalSeconds += ($_.Group | Measure-Object -Property DurationSeconds -Maximum).Maximum
+    }
     $backedUpAt   = ($toReport | Sort-Object BackedUpAt | Select-Object -Last 1).BackedUpAt
     $jobCount     = $taskRows.Count
     # Nombre fijo: con la cantidad de destinos en el nombre, cada alta o baja de un destino creaba un job nuevo

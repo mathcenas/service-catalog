@@ -104,6 +104,12 @@ Deno.serve(async (req: Request) => {
         const patch: Record<string, unknown> = {};
         if (expectedInterval !== null) patch.expected_interval_hours = expectedInterval;
         if (Number(size_bytes) > 0 && !(Number(existing[0].size_bytes) > 0)) patch.size_bytes = Number(size_bytes);
+        // cobian-backfill 1.3.0 relee los logs: corrige tamaño, duración y detalle de lo ya cargado (no el estado)
+        if (body.backfill === true) {
+          if (Number(size_bytes) > 0) patch.size_bytes = Number(size_bytes);
+          if (Number(duration_seconds) > 0) patch.duration_seconds = Number(duration_seconds);
+          if (details) patch.details = details;
+        }
         if (Object.keys(patch).length) {
           await supabaseAdmin.from("service_backups").update(patch).eq("id", existing[0].id);
         }
