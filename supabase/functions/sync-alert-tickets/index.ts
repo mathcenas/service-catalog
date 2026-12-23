@@ -216,6 +216,8 @@ async function currentAlerts(openKeys: Set<string>): Promise<Alert[]> {
 // noches mientras otro trabajo sale bien. Acá cada trabajo se compara con su propia frecuencia.
 const JOB_RETIRED_DAYS = 14;  // sin correr hace más: dado de baja o renombrado (la alerta del servicio cubre el silencio total)
 const JOB_FAILED_HOURS = 72;
+// Nombre que usan todos los servidores Linux (backup.sh): el mismo nombre en otro servicio no es el mismo trabajo
+const JOB_GENERIC = /^Resumen diario\b/i;
 const JOB_KEY = /^backup-job:([0-9a-f-]{36}):(.+)$/;
 const JOB_SKIP =/^veeam\s*-\s*resumen diario\b|^Copia física/i;   // resúmenes que repiten otros trabajos; copias manuales
 async function backupJobAlerts(active: any[], openKeys: Set<string>): Promise<Alert[]> {
@@ -251,7 +253,7 @@ async function backupJobAlerts(active: any[], openKeys: Set<string>): Promise<Al
     const age = hoursSince(r.last_at);
     // Con ticket abierto no se da por retirado: un trabajo parado dos semanas sigue siendo un problema
     if (age > JOB_RETIRED_DAYS * 24 && !openKeys.has(jobKey)) continue;
-    if (newestByClientJob.get(`${s.client_id}|${r.job_name}`) !== r.last_at) { jobGone.set(jobKey, "ahora reporta en otro servicio del cliente"); continue; }
+    if (!JOB_GENERIC.test(r.job_name) && newestByClientJob.get(`${s.client_id}|${r.job_name}`) !== r.last_at) { jobGone.set(jobKey, "ahora reporta en otro servicio del cliente"); continue; }
     if (okAfter(r, " → ")) { jobGone.set(jobKey, "ahora se informa por destino, y esas copias están bien"); continue; }
     if (okAfter(r, " · ")) continue;
     const label = `${s.business_name || s.name} (${r.job_name})`;
