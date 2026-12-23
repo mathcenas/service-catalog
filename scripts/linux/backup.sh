@@ -40,7 +40,9 @@ RETENTION_DAYS="${RETENTION_DAYS:-7}"
 DEST_TYPE="${DEST_TYPE:-local}"        # local | rsync | rclone
 RSYNC_DEST="${RSYNC_DEST:-}"
 RSYNC_SSH_KEY="${RSYNC_SSH_KEY:-}"
-SCRIPT_VERSION="1.4.0"
+SCRIPT_VERSION="1.5.0"
+# "manual" si lo corre una persona en una terminal, "scheduled" desde cron (ver ingest-backup)
+if [[ -t 0 || -t 1 || -t 2 ]]; then RUN_MODE="${RUN_MODE:-manual}"; else RUN_MODE="${RUN_MODE:-scheduled}"; fi
 RCLONE_REMOTE="${RCLONE_REMOTE:-}"
 PG_CONTAINERS="${PG_CONTAINERS:-}"
 KUMA_PUSH_URL="${KUMA_PUSH_URL_BACKUP:-${KUMA_PUSH_URL:-}}"
@@ -146,6 +148,7 @@ report_ingest() {
       \"duration_seconds\": ${duration},
       \"backed_up_at\": \"${backed_up_at}\",
       \"details\": $(printf '%s' "$details_json" | jq -Rs . 2>/dev/null || printf '"%s"' "$(printf '%s' "$details_json" | sed 's/"/\\"/g')"),
+      \"run_mode\": \"${RUN_MODE}\",
       \"script_version\": \"${SCRIPT_VERSION}\"
     }" >/dev/null \
     || echo "WARN: no se pudo reportar al ingest de Supabase" >&2

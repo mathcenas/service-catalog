@@ -26,7 +26,15 @@ param()
 
 Set-StrictMode -Version 2
 $ErrorActionPreference = 'Stop'
-$SCRIPT_VERSION = "1.1.0"
+$SCRIPT_VERSION = "1.2.0"
+
+# "manual" si lo corre una persona, "scheduled" si es una tarea o un reintento automatico (-NonInteractive o
+# sesion 0). El portal solo carga la hora de trabajo de un ticket cuando la copia buena se corrio a mano.
+$RunMode = "scheduled"
+try {
+    if (([Environment]::GetCommandLineArgs() -notcontains "-NonInteractive") -and
+        ([System.Diagnostics.Process]::GetCurrentProcess().SessionId -ne 0)) { $RunMode = "manual" }
+} catch {}
 
 # ---------- Cargar config.ps1 ----------
 $configPath = Join-Path $PSScriptRoot "..\config.ps1"
@@ -389,7 +397,7 @@ if ($INGEST_URL -and $INGEST_SECRET -and $SERVICE_ID -and $ANON_KEY) {
     $jobLabel   = "VMware Workstation — Resumen diario ($vmCount VM$(if ($vmCount -ne 1) {'s'}))"
     $backedUpAt = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
 
-    $body = "{""service_id"":""$SERVICE_ID"",""job_name"":""$jobLabel"",""status"":""$globalStatus"",""size_bytes"":$totalBytes,""duration_seconds"":$totalSec,""backed_up_at"":""$backedUpAt"",""details"":$(($detailsJson | ConvertTo-Json)),""script_version"":""$SCRIPT_VERSION""}"
+    $body = "{""service_id"":""$SERVICE_ID"",""job_name"":""$jobLabel"",""status"":""$globalStatus"",""size_bytes"":$totalBytes,""duration_seconds"":$totalSec,""backed_up_at"":""$backedUpAt"",""details"":$(($detailsJson | ConvertTo-Json)),""run_mode"":""$RunMode"",""script_version"":""$SCRIPT_VERSION""}"
 
     $headers = @{
         "Content-Type"    = "application/json; charset=utf-8"

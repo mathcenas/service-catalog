@@ -32,7 +32,15 @@ if ($ServiceId)    { $SERVICE_ID    = $ServiceId }
 if ($IngestSecret) { $INGEST_SECRET = $IngestSecret }
 [System.Net.WebRequest]::DefaultWebProxy = New-Object System.Net.WebProxy
 
-$SCRIPT_VERSION = "1.7.0"
+$SCRIPT_VERSION = "1.8.0"
+
+# "manual" si lo corre una persona, "scheduled" si es una tarea o un reintento automatico (-NonInteractive o
+# sesion 0). El portal solo carga la hora de trabajo de un ticket cuando la copia buena se corrio a mano.
+$RunMode = "scheduled"
+try {
+    if (([Environment]::GetCommandLineArgs() -notcontains "-NonInteractive") -and
+        ([System.Diagnostics.Process]::GetCurrentProcess().SessionId -ne 0)) { $RunMode = "manual" }
+} catch {}
 
 # 1.7.0: unos pocos archivos sin leer (abiertos por un usuario) son advertencia, no backup fallido: el resto
 # de la copia está. Más que $KOPIA_MAX_FILE_ERRORS (config.ps1, 10 por defecto; 0 = cualquier error es fallido)
@@ -351,6 +359,7 @@ foreach ($snap in $byPath) {
         details          = $details
         expected_interval_hours = $everyHours
         script_version   = $SCRIPT_VERSION
+        run_mode         = $RunMode
     } | ConvertTo-Json -Compress
     if ($errorCount -gt 0) {
         # Solo al log local: qué archivos no se pudieron leer (Kopia guarda los primeros)

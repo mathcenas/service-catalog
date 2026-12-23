@@ -20,7 +20,10 @@
 #   success → lo demás
 # Con "OMV Daily" siempre en verde no se veía que Respaldo-C estaba al 100% (Cristar, 12/2026).
 # =============================================================
-SCRIPT_VERSION="1.2.3"
+SCRIPT_VERSION="1.3.0"
+# "manual" si lo corre una persona en una terminal, "scheduled" desde cron: el portal solo carga la hora de
+# trabajo de un ticket cuando la copia buena se corrió a mano
+if [[ -t 0 || -t 1 || -t 2 ]]; then RUN_MODE="${RUN_MODE:-manual}"; else RUN_MODE="${RUN_MODE:-scheduled}"; fi
 
 # Sin los tres datos no se manda nada: corrido a mano sin argumentos reportaba "unknown → fallido"
 # y abría un ticket de backup (Cristar, 04/12).
@@ -147,6 +150,7 @@ RESPONSE=$(curl -s --max-time 30 --retry 3 --retry-delay 5 -X POST "$INGEST_URL"
     \"backed_up_at\": \"$(date -u -d "@${RB_LAST_RUN:-$(date +%s)}" +%Y-%m-%dT%H:%M:%SZ)\",
     ${EVERY_H:+\"expected_interval_hours\": $EVERY_H,}
     \"details\": \"$(json_str "$DETAILS")\",
+    \"run_mode\": \"$RUN_MODE\",
     \"script_version\": \"$SCRIPT_VERSION\"
   }")
 
