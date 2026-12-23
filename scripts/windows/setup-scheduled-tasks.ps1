@@ -12,7 +12,7 @@
 #Requires -RunAsAdministrator
 
 # Con versión para que update-scripts.ps1 lo actualice (sin versión nunca se bajaba de nuevo)
-$SCRIPT_VERSION = "1.3.1"
+$SCRIPT_VERSION = "1.3.2"
 
 $ScriptsDir = $PSScriptRoot
 
@@ -213,9 +213,10 @@ if ((Test-Path $kopiaScript) -and $KopiaUser) {
             -Description "Reporta snapshots y mantenimiento de Kopia y el estado de Tailscale. Diario a las $KopiaTime, con el usuario de KopiaUI." | Out-Null
         Write-Host "  REGISTRADA   ServiceCatalog-KopiaReport ($($cred.UserName), $KopiaTime)" -ForegroundColor Green
 
-        # Otras tareas que corren kopia-report.ps1 (instalaciones viejas): se deshabilitan para no duplicar
+        # Otras tareas que corren kopia-report.ps1 (instalaciones viejas): se deshabilitan para no duplicar.
+        # Las de un segundo repositorio (-KopiaConfig / -ServiceId) no son duplicadas: no se tocan (1.3.2)
         Get-ScheduledTask | Where-Object {
-            $_.TaskName -ne "ServiceCatalog-KopiaReport" -and ($_.Actions | Where-Object { "$($_.Arguments)" -match 'kopia-report\.ps1' })
+            $_.TaskName -ne "ServiceCatalog-KopiaReport" -and ($_.Actions | Where-Object { "$($_.Arguments)" -match 'kopia-report\.ps1' -and "$($_.Arguments)" -notmatch '-(KopiaConfig|ServiceId)\b' })
         } | ForEach-Object {
             Disable-ScheduledTask -TaskName $_.TaskName -TaskPath $_.TaskPath | Out-Null
             Write-Host "  DESHABILITADA $($_.TaskName) (también corría kopia-report.ps1, usuario $($_.Principal.UserId))" -ForegroundColor Yellow

@@ -47,7 +47,7 @@ El panel calcula "vencido" **por job** y saca la cadencia del **nombre del job**
 - Para el **vencimiento**, la palabra vale en cualquier parte del nombre.
 - Para la **etiqueta de frecuencia que ve el cliente**, tiene que ir **al inicio**.
 
-Tolerancias: Diario ~26 h · Semanal ~8 días · Mensual ~32 días · Anual ~370 días.
+Tolerancias: Diario ~26 h · Semanal ~8 días · Mensual ~32 días. Por nombre solo se reconocen semanal y mensual; el resto usa la frecuencia del servicio o la que mande la herramienta.
 
 **Copia offline / air-gapped (disco que se rota):** nombrarla `Mensual - …` y **rotarla dentro de los 30 días**. Si pasa de 30 días sin correr habiendo jobs más nuevos, el auto-retiro (`isRetiredJob`) la **esconde** del panel (la toma por job dado de baja). Para rotación más espaciada o irregular haría falta una clase "offline" dedicada (sin vencimiento por edad ni auto-retiro), todavía no implementada.
 
