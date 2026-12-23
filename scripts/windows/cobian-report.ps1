@@ -26,7 +26,7 @@ param(
 try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor 3072 } catch {}   # TLS 1.2 (Windows 7 / 2008 R2 arrancan con TLS 1.0)
 [System.Net.WebRequest]::DefaultWebProxy = New-Object System.Net.WebProxy
 
-$SCRIPT_VERSION = "1.5.0"
+$SCRIPT_VERSION = "1.5.1"
 
 # "manual" si lo corre una persona, "scheduled" si es una tarea o un reintento automatico (-NonInteractive o
 # sesion 0). El portal solo carga la hora de trabajo de un ticket cuando la copia buena se corrio a mano.
@@ -353,7 +353,12 @@ $globalStatus = if ($taskRows | Where-Object { $_.status -eq 'failed' }) { 'fail
                else { 'success' }
 
 $totalBytes   = ($taskRows | Measure-Object -Property sizeBytes -Sum).Sum
-$totalSeconds = ($taskRows | Measure-Object -Property durationSeconds -Sum).Sum
+# Cobian informa una sola duración por task, no por destino: se suma una vez por corrida (1.5.1;
+# antes una copia de 63 min a dos discos figuraba como 127)
+$totalSeconds = 0
+$toReport | Group-Object TaskName, BackedUpAt | ForEach-Object {
+    $totalSeconds += ($_.Group | Measure-Object -Property DurationSeconds -Maximum).Maximum
+}
 $backedUpAt   = ($toReport | Sort-Object BackedUpAt | Select-Object -Last 1).BackedUpAt
 $jobCount     = $taskRows.Count
 # Nombre fijo: con la cantidad de destinos en el nombre, cada alta o baja de un destino creaba un job nuevo
