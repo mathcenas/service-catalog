@@ -47,6 +47,13 @@ $VEEAM_INGEST_SECRET = ""
 #     @{ Name = "NAS"; Object = "\\NAS\"; ServiceId = "UUID-DEL-SERVICIO-NAS"; IngestSecret = "INGEST_SECRET_DE_LA_NAS" }
 # )
 
+# Servicio al que reporta cobian-report.ps1 (vacio = $SMB_SERVICE_ID). Si Cobian no copia la carpeta
+# compartida sino datos del servidor, mandarlo al servicio del servidor:
+#   $COBIAN_SERVICE_ID    = $SERVICE_ID
+#   $COBIAN_INGEST_SECRET = $INGEST_SECRET
+$COBIAN_SERVICE_ID    = ""
+$COBIAN_INGEST_SECRET = ""
+
 # IP privada de Tailscale del servidor de destino (cloud del cliente)
 # Si se configura, kopia-report.ps1 verifica conectividad antes de reportar
 # Dejar vacio para omitir el chequeo

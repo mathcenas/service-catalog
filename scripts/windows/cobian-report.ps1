@@ -13,7 +13,9 @@
 # que arranca Cobian sin que una copia larga quede como "failed".
 #
 # Requiere: config.ps1 en la misma carpeta con $SMB_SERVICE_ID y
-# $SMB_INGEST_SECRET configurados.
+# $SMB_INGEST_SECRET configurados. Si lo que copia Cobian no es la carpeta
+# compartida, $COBIAN_SERVICE_ID y $COBIAN_INGEST_SECRET mandan el reporte
+# a otro servicio (1.4.0).
 # =============================================================
 
 param(
@@ -24,7 +26,16 @@ param(
 try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor 3072 } catch {}   # TLS 1.2 (Windows 7 / 2008 R2 arrancan con TLS 1.0)
 [System.Net.WebRequest]::DefaultWebProxy = New-Object System.Net.WebProxy
 
-$SCRIPT_VERSION = "1.3.4"
+$SCRIPT_VERSION = "1.4.0"
+
+# Servicio al que se reporta: $COBIAN_* si están los dos, si no el de la carpeta compartida
+$TargetServiceId = $SMB_SERVICE_ID
+$TargetSecret    = $SMB_INGEST_SECRET
+if ((Get-Variable 'COBIAN_SERVICE_ID' -ErrorAction SilentlyContinue) -and $COBIAN_SERVICE_ID -and
+    (Get-Variable 'COBIAN_INGEST_SECRET' -ErrorAction SilentlyContinue) -and $COBIAN_INGEST_SECRET) {
+    $TargetServiceId = $COBIAN_SERVICE_ID
+    $TargetSecret    = $COBIAN_INGEST_SECRET
+}
 
 if (-not (Get-Command Invoke-Kuma -ErrorAction SilentlyContinue)) {
     function Invoke-Kuma { param([string]$Status, [string]$Msg) }
@@ -55,7 +66,7 @@ $headers = @{
     "Content-Type"    = "application/json; charset=utf-8"
     "apikey"          = $ANON_KEY
     "Authorization"   = "Bearer $ANON_KEY"
-    "X-Ingest-Secret" = $SMB_INGEST_SECRET
+    "X-Ingest-Secret" = $TargetSecret
 }
 
 function Send-BackupReport($status, $jobName, $tasks, $totalBytes, $totalSeconds, $backedUpAt) {
@@ -71,7 +82,7 @@ function Send-BackupReport($status, $jobName, $tasks, $totalBytes, $totalSeconds
     })
 
     $body = @{
-        service_id       = $SMB_SERVICE_ID
+        service_id       = $TargetServiceId
         job_name         = $jobName
         status           = $status
         size_bytes       = $totalBytes
