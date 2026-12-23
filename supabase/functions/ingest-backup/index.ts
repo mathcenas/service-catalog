@@ -34,6 +34,9 @@ Deno.serve(async (req: Request) => {
     const expectedRaw = Number(body.expected_interval_hours);
     const expectedInterval = Number.isFinite(expectedRaw) && expectedRaw > 0 && expectedRaw <= 2000 ? expectedRaw : null;
 
+    // Cómo se corrió el script: "manual" (una persona) o "scheduled" (tarea, cron, reintento). null = script viejo
+    const runMode = body.run_mode === "manual" || body.run_mode === "scheduled" ? body.run_mode : null;
+
     if (!service_id) {
       return new Response(
         JSON.stringify({ error: "service_id is required" }),
@@ -124,6 +127,7 @@ Deno.serve(async (req: Request) => {
         details: details || null,
         backed_up_at: backedUpAt,
         expected_interval_hours: expectedInterval,
+        run_mode: runMode,
       });
 
     if (insertErr) {

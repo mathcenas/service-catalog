@@ -26,7 +26,15 @@ param(
 try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor 3072 } catch {}   # TLS 1.2 (Windows 7 / 2008 R2 arrancan con TLS 1.0)
 [System.Net.WebRequest]::DefaultWebProxy = New-Object System.Net.WebProxy
 
-$SCRIPT_VERSION = "1.4.0"
+$SCRIPT_VERSION = "1.5.0"
+
+# "manual" si lo corre una persona, "scheduled" si es una tarea o un reintento automatico (-NonInteractive o
+# sesion 0). El portal solo carga la hora de trabajo de un ticket cuando la copia buena se corrio a mano.
+$RunMode = "scheduled"
+try {
+    if (([Environment]::GetCommandLineArgs() -notcontains "-NonInteractive") -and
+        ([System.Diagnostics.Process]::GetCurrentProcess().SessionId -ne 0)) { $RunMode = "manual" }
+} catch {}
 
 # Servicio al que se reporta: $COBIAN_* si están los dos, si no el de la carpeta compartida
 $TargetServiceId = $SMB_SERVICE_ID
@@ -90,6 +98,7 @@ function Send-BackupReport($status, $jobName, $tasks, $totalBytes, $totalSeconds
         details          = $detailsJson
         backed_up_at     = $backedUpAt
         script_version   = $SCRIPT_VERSION
+        run_mode         = $RunMode
     } | ConvertTo-Json -Compress -Depth 5
     try {
         Invoke-RestMethod -Uri $INGEST_URL -Method POST -Headers $headers -Body ([Text.Encoding]::UTF8.GetBytes($body)) -ErrorAction Stop | Out-Null

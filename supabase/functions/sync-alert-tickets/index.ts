@@ -29,7 +29,7 @@ const HEALTH_HOURS = 3;          // reporte de system-health más viejo que esto
 const ROUTER_DEFAULT_INTERVAL_S = 8 * 3600;
 const routerEveryH = (p: any) => (Number(p?.report_interval_s) || ROUTER_DEFAULT_INTERVAL_S) / 3600;
 const NOTE_EVERY_HOURS = 24;     // aunque nada cambie, una nota por día con el estado actual
-const WORKED_AFTER_HOURS = 24;   // abierta más que esto: el cierre automático carga 1 h de trabajo
+const SAME_WORK_HOURS = 3;       // corridas a mano del mismo cliente a menos de esto: un solo arreglo, una sola hora
 const REOPEN_WITHIN_HOURS = 24;  // la misma alerta vuelve dentro de este plazo del cierre: se reabre la tarea
 // Problemas pasajeros que solos no justifican un ticket (un pico de CPU o RAM)
 const TRANSIENT_ISSUE = /^(CPU alta|RAM alta|Load alto)/i;
@@ -289,19 +289,21 @@ async function backupJobAlerts(active: any[], openKeys: Set<string>): Promise<Al
 }
 
 // ¿El trabajo volvió a correr bien después de abrirse el ticket? Que la alerta no aparezca no alcanza
-async function jobRecovered(serviceId: string, jobName: string, openedAt: string): Promise<{ records: number; ok: boolean }> {
-  const { data, error } = await supabase.from("service_backups").select("job_name, status, created_at")
+// manualAt: la copia buena se corrió a mano (trabajo de una persona). jobName null = cualquier trabajo del servicio
+async function jobRecovered(serviceId: string, jobName: string | null, openedAt: string): Promise<{ records: number; ok: boolean; manualAt?: string }> {
+  const { data, error } = await supabase.from("service_backups").select("job_name, status, created_at, run_mode")
     .eq("service_id", serviceId).order("backed_up_at", { ascending: false }).limit(1000);
   if (error || !data) return { records: 1, ok: false };
-  const same = (data as any[]).filter(b => b.job_name === jobName);
-  const last = (data as any[]).find(b => b.job_name === jobName || String(b.job_name ?? "").startsWith(jobName + " · "));
-  if (!same.length) {
+  const same = (data as any[]).filter(b => jobName === null || b.job_name === jobName || String(b.job_name ?? "").startsWith(jobName + " · "));
+  const last = same[0];
+  if (jobName !== null && !same.some(b => b.job_name === jobName)) {
     const { count, error: cErr } = await supabase.from("service_backups").select("id", { count: "exact", head: true })
       .eq("service_id", serviceId).eq("job_name", jobName);
     if (cErr || count === null) return { records: 1, ok: false };
     if (!count) return { records: 0, ok: false };
   }
-  return { records: 1, ok: !!last && !["failed", "error"].includes(last.status) && Date.parse(last.created_at) >= Date.parse(openedAt) };
+  const good = (b: any) => !["failed", "error"].includes(b.status) && Date.parse(b.created_at) >= Date.parse(openedAt);
+  return { records: 1, ok: !!last && good(last), manualAt: same.find(b => b.run_mode === "manual" && good(b))?.created_at };
 }
 
 // Días de la semana en Uruguay: 0 = domingo, 6 = sábado
@@ -568,7 +570,7 @@ Deno.serve(async (req) => {
         const r = await reopenTaskInTracker(recent.tt_task_id, `Volvió a aparecer (se había cerrado hace ${agoH} h):\n${a.detail}`, TT_API_KEY, TT_BASE);
         if (r.ok) {
           await supabase.from("alert_tickets").update({
-            status: "open", resolved_at: null, resolve_note: null, clear_count: 0, last_seen_at: now,
+            status: "open", resolved_at: null, resolve_note: null, worked_at: null, clear_count: 0, last_seen_at: now,
             detail: a.detail, title: a.title, last_note_at: now, last_note_sig: issueSig(a.issues ?? [a.detail]), tt_error: null,
           }).eq("id", recent.id);
           if (pend) await supabase.from("alert_tickets").delete().eq("id", pend.id);
@@ -639,9 +641,11 @@ Deno.serve(async (req) => {
     const gone = jobGone.get(row.alert_key);
     const jm = String(row.alert_key).match(JOB_KEY);
     let retiredJob = false;
+    let manualAt: string | undefined;
     if (jm && !gone) {
       const rec = jobsUnknown ? { records: 1, ok: false } : await jobRecovered(jm[1], jm[2], row.opened_at);
       retiredJob = rec.records === 0;
+      manualAt = rec.manualAt;
       if (!retiredJob && !rec.ok) {
         if (row.clear_count) await supabase.from("alert_tickets").update({ clear_count: 0 }).eq("id", row.id);
         continue;
@@ -655,15 +659,28 @@ Deno.serve(async (req) => {
     }
     const openH = Math.max(1, Math.round((Date.now() - new Date(row.opened_at).getTime()) / 3_600_000));
     const openFor = openH < 48 ? `${openH} h` : `${Math.round(openH / 24)} días`;
-    // Más de un día abierta: hoy nada se arregla solo, así que alguien trabajó en ella (respaldo a
-    // mano, actualización…). Se carga 1 h si la tarea no tiene horas; las cargadas a mano no se tocan.
+    // Solo se carga 1 h si la copia buena se corrió a mano: lo que volvió en su horario pudo arreglarse solo, y
+    // el resto de las alertas (equipos, routers, señal) no dicen si alguien trabajó. Una hora por arreglo, no por
+    // ticket. Las horas cargadas a mano en Task Tracker no se tocan.
     // Trabajo de respaldo dado de baja (ya no queda ningún registro con ese nombre, ej. se borraron los
     // de un trabajo eliminado o renombrado): no se arregló nada, no se cargan horas.
-    const workHours = !retiredJob && !gone && openH > WORKED_AFTER_HOURS ? 1 : 0;
+    if (!manualAt && !gone && String(row.alert_key).startsWith("backup:")) manualAt = (await jobRecovered(row.service_id, null, row.opened_at)).manualAt;
+    let sameWork = false;
+    if (manualAt && row.client_id) {
+      const at = Date.parse(manualAt);
+      const { data: prev } = await supabase.from("alert_tickets").select("id").eq("client_id", row.client_id)
+        .gte("worked_at", new Date(at - SAME_WORK_HOURS * 3_600_000).toISOString())
+        .lte("worked_at", new Date(at + SAME_WORK_HOURS * 3_600_000).toISOString()).limit(1);
+      sameWork = !!prev?.length;
+    }
+    const workHours = manualAt && !sameWork ? 1 : 0;
+    const workNote = workHours ? ` Se cargó 1 h de trabajo (corrida a mano, ${fmtUY(manualAt!)}).`
+      : sameWork ? " Sin horas: es el mismo arreglo de otro ticket que ya la tiene."
+      : " Sin horas: no se ve una corrida a mano. Si trabajaste en esto, cargala en la tarea.";
     const note = retiredJob
       ? `Cerrado: el trabajo "${jm![2]}" se dio de baja (ya no reporta y se quitó su historial). Abierta el ${fmtUY(row.opened_at)}. Sin horas. Cierre automático de Service Catalog.`
       : gone ? `Cerrado: ${gone}. Abierta el ${fmtUY(row.opened_at)}. Sin horas. Cierre automático de Service Catalog.`
-      : `Resuelto: la alerta desapareció. Abierta el ${fmtUY(row.opened_at)}, última vez vista el ${fmtUY(row.last_seen_at)} (estuvo abierta ${openFor}).${workHours ? " Se cargó 1 h de trabajo." : ""} Cierre automático de Service Catalog.`;
+      : `Resuelto: la alerta desapareció. Abierta el ${fmtUY(row.opened_at)}, última vez vista el ${fmtUY(row.last_seen_at)} (estuvo abierta ${openFor}).${workNote} Cierre automático de Service Catalog.`;
     if (row.tt_task_id && TT_API_KEY && TT_BASE) {
       const r = await resolveTaskInTracker(row.tt_task_id, note, TT_API_KEY, TT_BASE, workHours || undefined);
       if (!r.ok) {
@@ -672,7 +689,7 @@ Deno.serve(async (req) => {
         continue; // se reintenta la próxima hora
       }
     }
-    await supabase.from("alert_tickets").update({ status: "resolved", resolved_at: now, clear_count: clear, resolve_note: note, tt_error: null }).eq("id", row.id);
+    await supabase.from("alert_tickets").update({ status: "resolved", resolved_at: now, clear_count: clear, resolve_note: note, tt_error: null, worked_at: workHours ? manualAt : null }).eq("id", row.id);
     result.resolved++;
   }
 

@@ -58,7 +58,15 @@ if (-not $env:SC_VEEAM_RELAUNCHED) {
 
 $_scriptDir = if ($PSScriptRoot) { $PSScriptRoot } else { Split-Path -Parent $MyInvocation.MyCommand.Path }
 . "$_scriptDir\config.ps1"
-$SCRIPT_VERSION = "1.3.1"
+$SCRIPT_VERSION = "1.4.0"
+
+# "manual" si lo corre una persona, "scheduled" si es una tarea o un reintento automatico (-NonInteractive o
+# sesion 0). El portal solo carga la hora de trabajo de un ticket cuando la copia buena se corrio a mano.
+$RunMode = "scheduled"
+try {
+    if (([Environment]::GetCommandLineArgs() -notcontains "-NonInteractive") -and
+        ([System.Diagnostics.Process]::GetCurrentProcess().SessionId -ne 0)) { $RunMode = "manual" }
+} catch {}
 # Agregar TLS 1.2 sin quitar los protocolos ya habilitados: dejar solo TLS 1.2 puede romper la
 # inicialización SSL del módulo de Veeam 13 ("SSslOptions threw an exception").
 [System.Net.ServicePointManager]::SecurityProtocol = [System.Net.ServicePointManager]::SecurityProtocol -bor [System.Net.SecurityProtocolType]::Tls12
@@ -145,6 +153,7 @@ function Send-BackupRow($route, $name, $status, $size, $dur, $details, $at) {
         details          = $details
         backed_up_at     = $at
         script_version   = $SCRIPT_VERSION
+        run_mode         = $RunMode
         suppress_email   = $true
     } | ConvertTo-Json
     try {
@@ -224,6 +233,7 @@ $summaryBody = @{
     details          = $summaryText
     backed_up_at     = $lastBackupAt
     script_version   = $SCRIPT_VERSION
+    run_mode         = $RunMode
     suppress_email   = $false
 } | ConvertTo-Json
 

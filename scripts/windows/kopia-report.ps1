@@ -32,14 +32,31 @@ if ($ServiceId)    { $SERVICE_ID    = $ServiceId }
 if ($IngestSecret) { $INGEST_SECRET = $IngestSecret }
 [System.Net.WebRequest]::DefaultWebProxy = New-Object System.Net.WebProxy
 
-$SCRIPT_VERSION = "1.6.0"
+$SCRIPT_VERSION = "1.8.0"
+
+# "manual" si lo corre una persona, "scheduled" si es una tarea o un reintento automatico (-NonInteractive o
+# sesion 0). El portal solo carga la hora de trabajo de un ticket cuando la copia buena se corrio a mano.
+$RunMode = "scheduled"
+try {
+    if (([Environment]::GetCommandLineArgs() -notcontains "-NonInteractive") -and
+        ([System.Diagnostics.Process]::GetCurrentProcess().SessionId -ne 0)) { $RunMode = "manual" }
+} catch {}
+
+# 1.7.0: unos pocos archivos sin leer (abiertos por un usuario) son advertencia, no backup fallido: el resto
+# de la copia está. Más que $KOPIA_MAX_FILE_ERRORS (config.ps1, 10 por defecto; 0 = cualquier error es fallido)
+$MaxFileErrors = if (Get-Variable 'KOPIA_MAX_FILE_ERRORS' -ErrorAction SilentlyContinue) { [int]$KOPIA_MAX_FILE_ERRORS } else { 10 }
 
 try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}
 $OutputEncoding = [System.Text.Encoding]::UTF8
 
 # Parse-KopiaDate: parsea fechas de Kopia independiente del locale del sistema.
 # Kopia devuelve MM/dd/yyyy HH:mm:ss o yyyy-MM-ddTHH:mm:ssZ según versión.
-function Parse-KopiaDate([string]$s) {
+# 1.6.1: PowerShell 7 convierte solo las fechas del JSON a [datetime] en UTC; al pasarlas a texto perdían la
+# zona y quedaban 3 horas adelantadas (el snapshot de las 22:56 figuraba a la 01:56 del día siguiente).
+function Parse-KopiaDate($value) {
+    if ($value -is [datetime]) { return $value }
+    if ($value -is [datetimeoffset]) { return $value.UtcDateTime }
+    $s = [string]$value
     if (-not $s) { return $null }
     $ic   = [System.Globalization.CultureInfo]::InvariantCulture
     # 1.5.1: con "Z" al final la hora es UTC. ParseExact con ese formato la devolvía sin zona y después
@@ -282,7 +299,16 @@ function Resolve-KopiaTarget([string]$path) {
                     match      = [string]$m.match
                 }
             }
-        } catch { Write-Log "KOPIA_SOURCE_MAP: regex invalida '$($m.match)' - $($_.Exception.Message)" }
+        } catch {
+            # Una ruta escrita tal cual ('Y:\') no es una regex válida: se compara como comienzo de la ruta
+            if ($path.StartsWith([string]$m.match, [System.StringComparison]::OrdinalIgnoreCase)) {
+                return @{
+                    service_id = if ($m.service_id) { [string]$m.service_id } else { $SERVICE_ID }
+                    secret     = if ($m.secret)     { [string]$m.secret }     else { $INGEST_SECRET }
+                    match      = [string]$m.match
+                }
+            }
+        }
     }
     return @{ service_id = $SERVICE_ID; secret = $INGEST_SECRET; match = $null }
 }
@@ -316,7 +342,7 @@ foreach ($snap in $byPath) {
     $errorCount = 0
     try { $errorCount = [int]($snap.stats.errorCount) } catch {}
 
-    $status     = if ($errorCount -gt 0) { "failed" } else { "success" }
+    $status     = if ($errorCount -gt $MaxFileErrors) { "failed" } elseif ($errorCount -gt 0) { "warning" } else { "success" }
     $backedUpAt = $endDt.ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
     $details    = "id=$($snap.id) files=$($snap.stats.fileCount + $snap.stats.cachedFiles) errors=$errorCount"
     $everyHours = Get-KopiaIntervalHours $path
@@ -333,7 +359,15 @@ foreach ($snap in $byPath) {
         details          = $details
         expected_interval_hours = $everyHours
         script_version   = $SCRIPT_VERSION
+        run_mode         = $RunMode
     } | ConvertTo-Json -Compress
+    if ($errorCount -gt 0) {
+        # Solo al log local: qué archivos no se pudieron leer (Kopia guarda los primeros)
+        try {
+            @($snap.rootEntry.summ.errors) | Where-Object { $_ } | Select-Object -First 10 |
+                ForEach-Object { Write-Log "  No se pudo leer: $($_.path) - $($_.error)" }
+        } catch {}
+    }
     if ($everyHours) { Write-Log "  Frecuencia según la política de Kopia: cada $everyHours h" }
 
     try {

@@ -4,7 +4,15 @@
 # Windows Server 2022
 # ==========================================
 
-$SCRIPT_VERSION = "1.1.2"
+$SCRIPT_VERSION = "1.2.0"
+
+# "manual" si lo corre una persona, "scheduled" si es una tarea o un reintento automatico (-NonInteractive o
+# sesion 0). El portal solo carga la hora de trabajo de un ticket cuando la copia buena se corrio a mano.
+$RunMode = "scheduled"
+try {
+    if (([Environment]::GetCommandLineArgs() -notcontains "-NonInteractive") -and
+        ([System.Diagnostics.Process]::GetCurrentProcess().SessionId -ne 0)) { $RunMode = "manual" }
+} catch {}
 
 # ---------------------------
 # 1. Cargar config.ps1
@@ -175,6 +183,7 @@ $detailsObj = @{
 $body = @{
     service_id       = $SERVICE_ID
     job_name         = "nightly-ad-backup"
+    run_mode         = $RunMode
     status           = $globalStatus
     duration_seconds = $Duration
     backed_up_at     = $EndTime.ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
