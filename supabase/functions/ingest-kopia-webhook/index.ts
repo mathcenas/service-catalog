@@ -7,6 +7,24 @@ const corsHeaders = {
   "Access-Control-Allow-Headers": "Content-Type, Authorization, X-Client-Info, Apikey, X-Ingest-Secret, X-Service-Id",
 };
 
+// Kopia da "fatal" aunque la copia esté hecha y solo falten archivos abiertos ("Failed Entries"). Igual que en
+// kopia-report.ps1, unos pocos sin leer son advertencia. Kopia lista como mucho 10, así que con 10 pueden ser
+// más y se deja como falla. Con "Error:" o 0 archivos no hubo copia.
+const MAX_FAILED_ENTRIES = 9;
+function onlyOpenFiles(raw: string): boolean {
+  const [head, list] = raw.split(/Failed Entries:/i);
+  if (!list || /^\s*Error:/mi.test(head) || !(Number(head.match(/^\s*Files:\s*(\d+)/mi)?.[1]) > 0)) return false;
+  const n = (list.match(/^\s*- \S/gm) ?? []).length;
+  return n > 0 && n <= MAX_FAILED_ENTRIES;
+}
+
+// "13m49.8s" / "1h2m3s" / "29s": la línea Duration de la plantilla de Kopia
+function kopiaDuration(raw: string): number | null {
+  const m = raw.match(/^\s*Duration:\s*(?:(\d+)h)?(?:(\d+)m(?!s))?(?:([\d.]+)s)?\s*$/mi);
+  if (!m || !(m[1] || m[2] || m[3])) return null;
+  return Math.round(Number(m[1] ?? 0) * 3600 + Number(m[2] ?? 0) * 60 + Number(m[3] ?? 0));
+}
+
 Deno.serve(async (req: Request) => {
   if (req.method === "OPTIONS") {
     return new Response(null, { status: 200, headers: corsHeaders });
@@ -121,6 +139,7 @@ Deno.serve(async (req: Request) => {
         if (st) status = st === "success" ? "success" : /fatal|fail|error/.test(st) ? "failed" : "warning";
         else if (lower.includes("fail") || lower.includes("error") || lower.includes("fallido")) status = "failed";
         else if (lower.includes("warn") || lower.includes("advertenc")) status = "warning";
+        if (status === "failed" && onlyOpenFiles(rawBody)) status = "warning";
       }
 
       if (!sourcePath) {
@@ -147,7 +166,8 @@ Deno.serve(async (req: Request) => {
         }
       }
 
-      if (!durationSeconds) {
+      if (durationSeconds === null) durationSeconds = kopiaDuration(rawBody);
+      if (durationSeconds === null) {
         const durMatch = rawBody.match(/(\d+(?:\.\d+)?)\s*(second|minute|hour|min|seg|seg\.|s\b|m\b|h\b)/i);
         if (durMatch) {
           const num = parseFloat(durMatch[1]);
@@ -165,7 +185,7 @@ Deno.serve(async (req: Request) => {
       status,
       size_bytes: sizeBytes || null,
       duration_seconds: durationSeconds,
-      details: rawBody.slice(0, 500),
+      details: rawBody.slice(0, /Failed Entries:/i.test(rawBody) ? 3000 : 500),   // con la lista completa de archivos
       backed_up_at: backedUpAt,
     });
 

@@ -89,7 +89,8 @@ Windows 10 dejó de recibir actualizaciones de seguridad en octubre de 2025.
 ## 🧰 Skills de Claude
 
 - [ ] "Deploy pendiente": junta lo que falta publicar de la rama (funciones, migraciones, web, scripts).
-- [ ] "Diagnóstico": revisa backups, heartbeats y alertas de un cliente y arma el resumen.
+- [x] `revisar-respaldos`: revisa los backups de todos los clientes y dice solo lo que está mal.
+- [ ] "Diagnóstico": heartbeats y alertas de un cliente (los backups ya los cubre `revisar-respaldos`).
 
 ---
 
