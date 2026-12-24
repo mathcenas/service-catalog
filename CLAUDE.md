@@ -48,7 +48,7 @@ No hay suite de tests. Según lo que se toque:
 - Cada trabajo tiene su alerta: que uno ande bien no cierra ni tapa la del otro. El nombre del trabajo no lleva cantidades ni fechas, porque cada nombre distinto es un trabajo nuevo.
 - `sync-alert-tickets` corre cada hora y cierra después de 2 chequeos sin alerta.
 - Un ticket automático carga 1 h **solo** si la copia buena se corrió a mano (`run_mode = 'manual'`), una sola vez por cliente en 3 h. Todo lo demás cierra sin horas.
-- Kopia: hasta 10 archivos sin leer es advertencia, no falla.
+- Kopia: hasta 10 archivos sin leer es advertencia, no falla (hasta 9 en los avisos directos: Kopia lista 10 como mucho y ahí pueden ser más).
 - TaskTracker es otro repo. Su API permite crear, cerrar, reabrir, anotar y unificar; no permite bajar horas ni borrar.
 
 ## Errores que ya cometimos
