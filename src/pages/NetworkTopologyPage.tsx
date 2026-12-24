@@ -572,15 +572,21 @@ export default function NetworkTopologyPage() {
     // Tailscale entre equipos del mapa: el system-health de cada uno manda su IP de Tailscale y la
     // lista de pares conectados. Un par en línea que es otro equipo del mapa = enlace "Tailscale".
     if (services.length) {
-      const { data: tsRows } = await supabase.from('service_heartbeats')
-        .select('service_id, received_at, ts:payload->tailscale')
-        .in('service_id', services.map(s => s.id)).eq('source', 'system-health')
-        .gte('received_at', new Date(Date.now() - 6 * 3_600_000).toISOString())
-        .order('received_at', { ascending: false }).limit(500);
-      type TsInfo = { self?: { ip?: string }; peers?: { ip?: string; online?: boolean }[] } | null;
+      const since = new Date(Date.now() - 6 * 3_600_000).toISOString();
+      const ids = services.map(s => s.id);
+      const [{ data: tsRows }, { data: peerRows }] = await Promise.all([
+        supabase.from('service_heartbeats').select('service_id, received_at, ts:payload->tailscale')
+          .in('service_id', ids).eq('source', 'system-health').gte('received_at', since)
+          .order('received_at', { ascending: false }).limit(500),
+        // Los equipos que ve cada servidor van en tabla propia: pueden ser de otros clientes
+        supabase.from('tailscale_peers').select('service_id, peers').in('service_id', ids).gte('seen_at', since),
+      ]);
+      type TsPeers = { ip?: string; online?: boolean }[];
+      type TsInfo = { self?: { ip?: string }; peers?: TsPeers } | null;
+      const peersBySvc = new Map(((peerRows ?? []) as { service_id: string; peers: TsPeers }[]).map(r => [r.service_id, r.peers]));
       const tsBySvc = new Map<string, TsInfo>();
       for (const r of (tsRows ?? []) as { service_id: string; ts: TsInfo }[])
-        if (!tsBySvc.has(r.service_id) && r.ts) tsBySvc.set(r.service_id, r.ts);
+        if (!tsBySvc.has(r.service_id) && r.ts) tsBySvc.set(r.service_id, { ...r.ts, peers: peersBySvc.get(r.service_id) ?? [] });
       const svcByTsIp = new Map<string, string>();
       for (const [sid, t] of tsBySvc) if (t?.self?.ip) svcByTsIp.set(t.self.ip, sid);
       for (const svc of services) {
