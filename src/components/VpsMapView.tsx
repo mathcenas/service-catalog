@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Pause, Play, Check, X, EyeOff, RefreshCw } from 'lucide-react';
 import { supabase, ClientApp } from '../lib/supabase';
 import { useAuth } from '../contexts/AuthContext';
-import { buildMap, type Container, type TsInfo, type NodeOverride, type EdgeOverride, type MapNode, type MapRole } from '../lib/serviceMap';
+import { buildMap, type Container, type TsInfo, type TsPeer, type NodeOverride, type EdgeOverride, type MapNode, type MapRole } from '../lib/serviceMap';
 import { appKind } from '../lib/appKinds';
 
 // Red → Servidores: mapa isométrico de un servidor con Docker, armado del último reporte de
@@ -61,11 +61,13 @@ export function VpsMapView() {
   useEffect(() => {
     (async () => {
       const since = new Date(Date.now() - 3 * 86_400_000).toISOString();
-      const [{ data: svcs }, { data: cls }, { data: hbs }] = await Promise.all([
+      const [{ data: svcs }, { data: cls }, { data: hbs }, { data: tsRows }] = await Promise.all([
         supabase.from('services').select('id, name, business_name, client_id, specifications').eq('status', 'Active'),
         supabase.from('clients').select('id, company_name'),
         supabase.from('service_heartbeats').select('service_id, payload, received_at').eq('source', 'system-health')
           .gte('received_at', since).order('received_at', { ascending: false }).limit(3000),
+        // Los equipos que ve cada servidor van en tabla propia: pueden ser de otros clientes
+        supabase.from('tailscale_peers').select('service_id, peers').gte('seen_at', since),
       ]);
       const svcList = (svcs ?? []) as Svc[];
       const svcById = new Map(svcList.map(s => [s.id, s]));
@@ -73,12 +75,17 @@ export function VpsMapView() {
       for (const h of (hbs ?? []) as { service_id: string; payload: Record<string, unknown> | null; received_at: string }[]) {
         if (!latest.has(h.service_id) && h.payload) latest.set(h.service_id, { payload: h.payload, at: h.received_at });
       }
+      const peersBySvc = new Map(((tsRows ?? []) as { service_id: string; peers: TsPeer[] }[]).map(r => [r.service_id, r.peers]));
+      const tsOf = (sid: string): TsInfo => {
+        const ts = (latest.get(sid)?.payload.tailscale ?? null) as TsInfo;
+        return ts && { ...ts, peers: peersBySvc.get(sid) ?? [] };
+      };
       const ipMap: Record<string, { id: string; name: string }> = {};
       const byHost = new Map<string, Host>();
       for (const [sid, { payload: p, at }] of latest) {
         const svc = svcById.get(sid);
         if (!svc) continue;
-        const ts = (p.tailscale ?? null) as TsInfo;
+        const ts = tsOf(sid);
         const selfIp = ts?.self?.ip;
         if (selfIp) ipMap[selfIp] = { id: sid, name: svc.business_name || svc.name };
         const containers = Array.isArray(p.docker_containers) ? p.docker_containers as Container[] : [];
@@ -107,7 +114,7 @@ export function VpsMapView() {
         const hp = latest.get(hostId);
         byHost.set(`vmhost:${hostId}`, {
           key: `vmhost:${hostId}`, hostServiceId: hostId, serviceIds: [hostId], clientId: hostSvc.client_id, label: '',
-          containers: vmContainers, tailscale: (hp?.payload.tailscale ?? null) as TsInfo, at: hp?.at ?? '',
+          containers: vmContainers, tailscale: tsOf(hostId), at: hp?.at ?? '',
         });
       }
       const names = Object.fromEntries(((cls ?? []) as { id: string; company_name: string }[]).map(c => [c.id, c.company_name]));
