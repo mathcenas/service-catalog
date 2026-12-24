@@ -59,7 +59,7 @@ No hay suite de tests. Según lo que se toque:
 - **PowerShell 5.1 también tiene que andar:** no usar opciones que solo existen en la 7 (`-AsArray`). En el repo los `.ps1` van en UTF-8 sin BOM; `update-scripts` se lo agrega al instalar.
 - **Rutas de Windows como regex** (`Y:\`): escaparlas o comparar literal.
 - **Bloques para pegar en la consola:** `} else {` en la misma línea, o envolver todo en `& { ... }`. Pegado línea por línea, el `if` se corta.
-- **Unidades mapeadas:** una tarea programada no ve `Z:`. Usar la ruta `\\servidor\carpeta`.
+- **Unidades mapeadas:** una tarea programada no ve `Z:`. Usar la ruta `\\servidor\carpeta`. Tampoco hereda la credencial con la que entró tu ventana (`Get-SmbConnection` la muestra): correrla con el usuario del equipo, no SYSTEM, y guardarle la credencial con `cmdkey /add:servidor /user:… /pass`.
 - **Sumar por destino:** si la herramienta da un solo tiempo o tamaño para varios discos, no contarlo una vez por disco.
 
 Cuando el usuario corrija algo que se puede repetir, agregar acá una línea con la regla.
