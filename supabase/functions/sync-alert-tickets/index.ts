@@ -69,6 +69,9 @@ const tailscaleKnown = new Set<string>();
 let jobsUnknown = false;
 // Tickets que se cierran sin horas porque el trabajo dejó de controlarse (no porque se haya arreglado): clave → motivo
 const jobGone = new Map<string, string>();
+// Trabajos cuya falla ya quedó superada por una corrida buena más nueva informada por objeto ("Veeam - X" →
+// "Veeam - X · carpeta"): su ticket se cierra aunque esa copia haya llegado antes de abrirse el ticket
+const okByObject = new Set<string>();
 // Ticket del servicio ("backup:<id>") que en realidad es de un trabajo: pasa a la clave del trabajo
 const rekey = new Map<string, string>();
 
@@ -77,6 +80,7 @@ async function currentAlerts(openKeys: Set<string>): Promise<Alert[]> {
   tailscaleKnown.clear();
   jobsUnknown = false;
   jobGone.clear();
+  okByObject.clear();
   rekey.clear();
   const { data: services } = await supabase
     .from("services")
@@ -255,7 +259,7 @@ async function backupJobAlerts(active: any[], openKeys: Set<string>): Promise<Al
     if (age > JOB_RETIRED_DAYS * 24 && !openKeys.has(jobKey)) continue;
     if (!JOB_GENERIC.test(r.job_name) && newestByClientJob.get(`${s.client_id}|${r.job_name}`) !== r.last_at) { jobGone.set(jobKey, "ahora reporta en otro servicio del cliente"); continue; }
     if (okAfter(r, " → ")) { jobGone.set(jobKey, "ahora se informa por destino, y esas copias están bien"); continue; }
-    if (okAfter(r, " · ")) continue;
+    if (okAfter(r, " · ")) { okByObject.add(jobKey); continue; }
     const label = `${s.business_name || s.name} (${r.job_name})`;
     const base = { userId: s.user_id, clientId: s.client_id ?? null, serviceId: s.id, key: jobKey, kind: "backup" as Kind };
     // Fallido: abre ticket solo si es reciente, y el que ya está abierto sigue hasta que haya una corrida buena
@@ -646,7 +650,7 @@ Deno.serve(async (req) => {
       const rec = jobsUnknown ? { records: 1, ok: false } : await jobRecovered(jm[1], jm[2], row.opened_at);
       retiredJob = rec.records === 0;
       manualAt = rec.manualAt;
-      if (!retiredJob && !rec.ok) {
+      if (!retiredJob && !rec.ok && !okByObject.has(row.alert_key)) {
         if (row.clear_count) await supabase.from("alert_tickets").update({ clear_count: 0 }).eq("id", row.id);
         continue;
       }
