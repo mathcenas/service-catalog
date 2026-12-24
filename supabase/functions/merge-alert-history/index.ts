@@ -9,6 +9,9 @@ import { mergeTasksInTracker } from "../_shared/taskTracker.ts";
 // hardware conocido, donde repetirse no es trabajo hecho).
 //   POST { dry_run: true }  → muestra qué haría, sin tocar nada
 //   POST { dry_run: false } → lo hace
+//   POST { dry_run, ids: [...], hours: 0.5, note } → junta esos tickets (alertas distintas, un mismo
+//     trabajo) en el primero de la lista y carga esas horas si la tarea no tiene
+// Solo desde la base (header X-Cron-Secret): borra tareas, no alcanza con la clave pública.
 // Opcionales: gap_hours (48), no_hours_clients (["Regional"]: coincide con el nombre del cliente).
 
 const supabase = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
@@ -19,8 +22,37 @@ const fmt = (iso: string) => new Date(iso).toLocaleString("es-UY", { timeZone: "
 type Row = { id: string; alert_key: string; title: string; status: string; client_id: string | null; tt_task_id: string | null; opened_at: string; resolved_at: string | null };
 
 Deno.serve(async (req) => {
+  const json = (o: unknown, status = 200) => new Response(JSON.stringify(o, null, 1), { status, headers: { "Content-Type": "application/json" } });
+  const secret = req.headers.get("X-Cron-Secret");
+  const { data: allowed } = secret ? await supabase.rpc("check_cron_secret", { s: secret }) : { data: false };
+  if (allowed !== true) return json({ error: "No autorizado" }, 401);
+
   const body = await req.json().catch(() => ({}));
   const dryRun = body.dry_run !== false;
+
+  if (body.ids !== undefined) {
+    const ids: string[] = Array.isArray(body.ids) ? [...new Set(body.ids.map(String))] as string[] : [];
+    const hours = Number(body.hours) || 0;
+    if (ids.length < 2) return json({ error: "ids: hacen falta al menos 2 tickets" }, 400);
+    if (hours < 0 || hours > 24) return json({ error: "hours: entre 0 y 24" }, 400);
+    const { data } = await supabase.from("alert_tickets")
+      .select("id, title, status, client_id, tt_task_id, resolved_at, merged_into").in("id", ids);
+    const found = (data ?? []) as (Row & { merged_into: string | null })[];
+    const list = ids.map(id => found.find(t => t.id === id));
+    if (list.some(t => !t || !t.tt_task_id || t.merged_into || t.status !== "resolved")) return json({ error: "Todos tienen que existir, estar cerrados, tener tarea y no estar unificados" }, 400);
+    const [keep, ...others] = list as Row[];
+    if (others.some(t => t.client_id !== keep.client_id)) return json({ error: "Son de clientes distintos" }, 400);
+    const note = `${body.note ? `${body.note}\n` : ""}Unificadas ${list.length} tareas: es un mismo trabajo.${hours ? ` Se cargaron ${hours} h en total.` : " Sin horas."}`;
+    const plan = { keep: keep.title, merge: others.map(t => t.title), hours, note };
+    if (dryRun) return json({ dry_run: true, ...plan });
+    if (!TT_API_KEY || !TT_BASE) return json({ error: "Task Tracker no configurado" }, 500);
+    const r = await mergeTasksInTracker(keep.tt_task_id!, others.map(t => t.tt_task_id!), note, hours || undefined, TT_API_KEY, TT_BASE);
+    if (!r.ok) return json({ error: r.error }, 502);
+    const { error: e1 } = await supabase.from("alert_tickets").update({ merged_into: keep.id, resolve_note: `Unificada en: ${keep.title}` }).in("id", others.map(t => t.id));
+    const { error: e2 } = await supabase.from("alert_tickets").update({ resolve_note: note, worked_at: hours ? keep.resolved_at : null }).eq("id", keep.id);
+    return json({ dry_run: false, merged: r.merged, errors: [e1?.message, e2?.message].filter(Boolean), ...plan });
+  }
+
   const gapH = Number(body.gap_hours) || 48;
   const noHours: string[] = Array.isArray(body.no_hours_clients) ? body.no_hours_clients : ["Regional"];
 
@@ -67,7 +99,5 @@ Deno.serve(async (req) => {
     }
     plan.push(item);
   }
-  return new Response(JSON.stringify({ dry_run: dryRun, groups: plan.length, tasks_merged: plan.reduce((n, p) => n + p.tasks - 1, 0), plan }, null, 1), {
-    headers: { "Content-Type": "application/json" },
-  });
+  return json({ dry_run: dryRun, groups: plan.length, tasks_merged: plan.reduce((n, p) => n + p.tasks - 1, 0), plan });
 });
