@@ -39,6 +39,7 @@ No hay suite de tests. Según lo que se toque:
 
 - Solo datos 100 % confirmados. Lo deducido (IPs, nombres de equipos de red, usuarios de sesión) queda en el panel interno.
 - El portal lee con la clave `anon`, columna por columna. Una columna nueva se agrega en `supabase/functions/_shared/shareColumns.ts` **y** en un `GRANT SELECT` de una migración.
+- El `payload` de `service_heartbeats` lo puede leer el portal del cliente. Lo interno va en una tabla propia sin permisos para `anon` (ejemplo: `published_services`, los dominios que publica cada servidor).
 - Las horas (`support_hours`) vienen de TaskTracker y el cliente las ve. Importar historial viejo también cambia lo que ve.
 
 ## Respaldos y tickets
