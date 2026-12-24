@@ -69,4 +69,5 @@ Cuando el usuario corrija algo que se puede repetir, agregar acá una línea con
 - `.claude/skills/alta-cliente/`: alta de clientes y equipos, y configuración de cada herramienta de respaldo.
 - `.claude/skills/revisar-respaldos/`: cómo salieron los respaldos de todos los clientes.
 - `scripts/README.md` y los README de cada carpeta: instalación de los scripts.
+- `docs/tailscale-etiquetas.md`: etiquetas y accesos de Tailscale, igual para todos los clientes.
 - `docs/roadmap.md`: pendientes y lo ya hecho.

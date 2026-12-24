@@ -42,6 +42,10 @@ Antes de armar nada, conseguí esto. Si el usuario ya lo dijo, no lo vuelvas a p
 
 Generá los archivos de configuración ya completos con los IDs y secrets del paso 1. **Nunca** los escribas dentro del repo ni los commitees: van en el scratchpad o como texto en la respuesta, y el usuario los copia al equipo.
 
+### Tailscale (si el equipo entra a la red)
+
+Etiquetarlo `tag:<cliente>-srv` o `tag:<cliente>-nube` y desactivarle el vencimiento de la clave. La regla y el bloque para un cliente nuevo: `docs/tailscale-etiquetas.md`.
+
 ### Nombres de los jobs de backup (cadencia)
 El panel calcula "vencido" **por job** y saca la cadencia del **nombre del job** (`backupSchedule.ts` / `backupGroups.ts`). Convención: **arrancar el nombre con la frecuencia** — `Diario - …`, `Semanal - …`, `Mensual - …`, `Anual - …`, `Cada hora - …`, o `Clon`/`Sync` para un clonado (no es respaldo: no lleva frecuencia). Al inicio porque:
 - Para el **vencimiento**, la palabra vale en cualquier parte del nombre.
