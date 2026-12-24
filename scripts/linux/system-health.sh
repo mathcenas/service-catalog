@@ -692,12 +692,19 @@ fi
 # ---------- Qué publica este servidor ----------
 # Dominios de Nginx Proxy Manager, Tailscale Serve/Funnel y túneles de Cloudflare, para el inventario del portal
 # interno (Red → Publicado). Va aparte del reporte de salud. PUBLISHED_REPORT=0 en el .env lo desactiva.
+# Contenedores por nombre o por la imagen con que se crearon: si la imagen se actualizó y el contenedor no,
+# "docker ps" muestra un código en lugar del nombre de la imagen.
+docker_find() {
+  local ids; ids=$(timeout 20 docker ps -q 2>/dev/null); [[ -z "$ids" ]] && return 0
+  # shellcheck disable=SC2086
+  timeout 20 docker inspect -f '{{.Name}} {{.Config.Image}}' $ids 2>/dev/null | sed 's#^/##' | grep -iE "$1" | awk '{print $1}'
+}
 pub_npm() {   # dominio, esquema, destino, ¿restringido? (un archivo por host; el primer set de cada uno es el destino)
   local c
   while read -r c; do
     [[ -z "$c" ]] && continue
     timeout 20 docker exec "$c" sh -c 'cat /data/nginx/proxy_host/*.conf 2>/dev/null' </dev/null 2>/dev/null
-  done < <(timeout 20 docker ps --format '{{.Names}} {{.Image}}' 2>/dev/null | awk '/nginx-proxy-manager/{print $1}') | tr -d '\r"' | awk '
+  done < <(docker_find 'nginx-proxy-manager|npm|nginxpm') | tr -d '\r"' | awk '
     function flush(  n,d,i) { if (h != "") { n = split(names, d, " "); for (i = 1; i <= n; i++) print d[i] "\t" (ssl ? "https" : "http") "\t" e "://" h ":" p "\t" lim } h=e=p=names=""; ssl=lim=0 }
     /^[ \t]*server[ \t]*\{/ { flush() }
     { sub(/;.*/, "") }
@@ -726,7 +733,7 @@ pub_tailscale() {
 }
 pub_cloudflared() {
   local ctr logs cfg f found=0
-  command -v docker >/dev/null 2>&1 && ctr=$(timeout 20 docker ps --format '{{.Names}} {{.Image}}' 2>/dev/null | awk '/cloudflared/{print $1; exit}')
+  command -v docker >/dev/null 2>&1 && ctr=$(docker_find 'cloudflared' | head -1)
   if [[ -n "${ctr:-}" ]]; then found=1; logs=$(timeout 20 docker logs "$ctr" 2>&1 | grep 'Updated to new configuration' | tail -1)
   elif pgrep -x cloudflared >/dev/null 2>&1; then found=1; logs=$(timeout 20 journalctl -u cloudflared --no-pager -o cat 2>/dev/null | grep 'Updated to new configuration' | tail -1); fi
   (( found )) || { echo '[]'; return; }
