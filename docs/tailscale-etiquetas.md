@@ -12,7 +12,9 @@ Regla única para todos los clientes. La política con los clientes reales no va
 
 ## Quién llega a quién
 
-- Los administradores de la red (Cenas IT) llegan a todo.
+- Cenas IT (`group:cenas`, los usuarios de sus técnicos) llega a todos los equipos etiquetados, solo por estos puertos TCP más ping:
+  - A todos: 22, 80, 81, 443, 8080, 8081, 8443, 9000, 9001 y 9443.
+  - A los `-srv` (Windows), además: 389, 445, 3389 (también UDP) y 5900.
 - `-srv` llega solo a la `-nube` de su mismo cliente, por el puerto del respaldo (RustFS: 9000) y ping (lo usa `kopia-report`).
 - `-nube` no inicia conexiones hacia nadie.
 - Nadie llega a equipos de otro cliente.
@@ -28,6 +30,8 @@ Agregar en la política (Access controls):
 
 // grants
 { "src": ["tag:cliente-srv"], "dst": ["tag:cliente-nube"], "ip": ["tcp:9000", "icmp:*"] },
+
+// Sumar las dos etiquetas al "dst" de las reglas de group:cenas (la de Windows, solo -srv)
 
 // tests: si no se cumple, Tailscale no deja guardar
 { "src": "tag:cliente-srv", "accept": ["tag:cliente-nube:9000"], "deny": ["tag:cliente-nube:22", "tag:otro-nube:9000", "tag:otro-srv:3389"] },
@@ -47,7 +51,7 @@ Su notebook y su celular van sin etiqueta. Se la agrega a un grupo y el grupo ll
 { "src": ["group:cliente-remoto"], "dst": ["tag:cliente-srv"], "ip": ["tcp:3389", "udp:3389"] },
 ```
 
-La persona tiene que ser *Member* de la red: si es Admin u Owner, llega a todo.
+Conviene que la persona sea *Member* de la red: un Admin u Owner puede cambiar la política.
 
 ## Cuidados
 
