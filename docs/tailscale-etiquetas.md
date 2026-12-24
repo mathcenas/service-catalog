@@ -35,6 +35,20 @@ Agregar en la política (Access controls):
 
 Después, en Machines: etiquetar el equipo **y** desactivar el vencimiento de la clave. Etiquetar un equipo que ya estaba en la red no cambia su vencimiento.
 
+## Una persona del cliente que entra por Escritorio remoto
+
+Su notebook y su celular van sin etiqueta. Se la agrega a un grupo y el grupo llega solo a RDP:
+
+```jsonc
+// groups
+"group:cliente-remoto": ["persona@ejemplo.com"],
+
+// grants
+{ "src": ["group:cliente-remoto"], "dst": ["tag:cliente-srv"], "ip": ["tcp:3389", "udp:3389"] },
+```
+
+La persona tiene que ser *Member* de la red: si es Admin u Owner, llega a todo.
+
 ## Cuidados
 
 - Con la regla inicial "todos con todos" puesta, las etiquetas no limitan nada: hay que sacarla.
