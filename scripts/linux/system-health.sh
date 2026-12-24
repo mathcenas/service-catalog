@@ -12,7 +12,7 @@
 # Version: 1.6.0
 # =============================================================
 
-SCRIPT_VERSION="1.14.0"
+SCRIPT_VERSION="1.15.0"
 
 # ---------- Verificación de dependencias ----------
 if ! command -v jq >/dev/null 2>&1; then
@@ -687,6 +687,77 @@ else
   log "✗ system-health → HTTP $HTTP_CODE"
   notify_kuma "down" "system-health error HTTP $HTTP_CODE"
   exit 1
+fi
+
+# ---------- Qué publica este servidor ----------
+# Dominios de Nginx Proxy Manager, Tailscale Serve/Funnel y túneles de Cloudflare, para el inventario del portal
+# interno (Red → Publicado). Va aparte del reporte de salud. PUBLISHED_REPORT=0 en el .env lo desactiva.
+# Contenedores por nombre o por la imagen con que se crearon: si la imagen se actualizó y el contenedor no,
+# "docker ps" muestra un código en lugar del nombre de la imagen.
+docker_find() {
+  local ids; ids=$(timeout 20 docker ps -q 2>/dev/null); [[ -z "$ids" ]] && return 0
+  # shellcheck disable=SC2086
+  timeout 20 docker inspect -f '{{.Name}} {{.Config.Image}}' $ids 2>/dev/null | sed 's#^/##' | grep -iE "$1" | awk '{print $1}'
+}
+pub_npm() {   # dominio, esquema, destino, ¿restringido? (un archivo por host; el primer set de cada uno es el destino)
+  local c
+  while read -r c; do
+    [[ -z "$c" ]] && continue
+    timeout 20 docker exec "$c" sh -c 'cat /data/nginx/proxy_host/*.conf 2>/dev/null' </dev/null 2>/dev/null
+  done < <(docker_find 'nginx-proxy-manager|npm|nginxpm') | tr -d '\r"' | awk '
+    function flush(  n,d,i) { if (h != "") { n = split(names, d, " "); for (i = 1; i <= n; i++) print d[i] "\t" (ssl ? "https" : "http") "\t" e "://" h ":" p "\t" lim } h=e=p=names=""; ssl=lim=0 }
+    /^[ \t]*server[ \t]*\{/ { flush() }
+    { sub(/;.*/, "") }
+    /^[ \t]*set[ \t]+\$forward_scheme/ { if (e == "") e = $3 }
+    /^[ \t]*set[ \t]+\$server[ \t]/ { if (h == "") h = $3 }
+    /^[ \t]*set[ \t]+\$port/ { if (p == "") p = $3 }
+    /^[ \t]*listen[ \t].*ssl/ { ssl = 1 }
+    /^[ \t]*(auth_basic[ \t]|deny[ \t]+all)/ { if ($2 != "off") lim = 1 }
+    /^[ \t]*server_name[ \t]/ { sub(/^[ \t]*server_name[ \t]+/, ""); names = $0 }
+    END { flush() }' | jq -Rnc '[inputs | split("\t") | select(length == 4)
+      | {source: "npm", address: .[0], scheme: .[1], target: .[2], public: true, restricted: (.[3] == "1")}]'
+}
+pub_tailscale() {
+  local raw=""
+  if command -v tailscale >/dev/null 2>&1; then raw=$(timeout 10 tailscale serve status --json 2>/dev/null || true)
+  elif [[ -n "${ts_ctr:-}" ]]; then raw=$(timeout 10 docker exec "$ts_ctr" tailscale serve status --json </dev/null 2>/dev/null || true); fi
+  [[ -z "$raw" ]] && raw='{}'
+  jq -c --arg self "${ts_ip_self:-}" '
+    (.AllowFunnel // {}) as $f
+    | [ (.Web // {} | to_entries[] | .key as $k | (.value.Handlers // {} | to_entries[])
+          | {source: (if $f[$k] then "tailscale-funnel" else "tailscale-serve" end),
+             address: (($k | sub(":443$"; "")) + (if .key == "/" then "" else .key end)), scheme: "https",
+             target: (.value.Proxy // .value.Path // "texto"), public: ($f[$k] == true), restricted: false}),
+        (.TCP // {} | to_entries[] | select(.value.TCPForward)
+          | {source: "tailscale-serve", address: ($self + ":" + .key), scheme: "tcp", target: .value.TCPForward, public: false, restricted: false}) ]' <<<"$raw"
+}
+pub_cloudflared() {
+  local ctr logs cfg f found=0
+  command -v docker >/dev/null 2>&1 && ctr=$(docker_find 'cloudflared' | head -1)
+  if [[ -n "${ctr:-}" ]]; then found=1; logs=$(timeout 20 docker logs "$ctr" 2>&1 | grep 'Updated to new configuration' | tail -1)
+  elif pgrep -x cloudflared >/dev/null 2>&1; then found=1; logs=$(timeout 20 journalctl -u cloudflared --no-pager -o cat 2>/dev/null | grep 'Updated to new configuration' | tail -1); fi
+  (( found )) || { echo '[]'; return; }
+  # Túnel administrado desde el panel de Cloudflare: los dominios solo figuran en su log
+  cfg=$(sed -nE 's/.*config="(.*)" version=.*/\1/p' <<<"${logs:-}" | sed 's/\\"/"/g' | jq -c '[.ingress[]? | select(.hostname) | [.hostname, .service]]' 2>/dev/null)
+  if [[ -z "$cfg" || "$cfg" == "[]" ]]; then
+    for f in /etc/cloudflared/config.yml /root/.cloudflared/config.yml; do
+      [[ -r "$f" ]] || continue
+      cfg=$(awk '{gsub(/["\047\r]/, "")} /^[ -]*hostname:/{h=$NF} /^[ -]*service:/{ if (h != "") print h "\t" $NF; h="" }' "$f" | jq -Rnc '[inputs | split("\t")]'); break
+    done
+  fi
+  [[ -z "$cfg" || "$cfg" == "[]" ]] && cfg='[["túnel de cloudflare (dominio no visible)", null]]'
+  jq -c 'map({source: "cloudflared", address: .[0], scheme: "https", target: .[1], public: true, restricted: false})' <<<"$cfg"
+}
+if [[ "${PUBLISHED_REPORT:-1}" != "0" ]]; then
+  ts_ip_self=$(jq -r '.self.ip // empty' <<<"$TAILSCALE_JSON" 2>/dev/null)
+  PUBLISHED_JSON=$( { command -v docker >/dev/null 2>&1 && pub_npm; pub_tailscale; pub_cloudflared; } 2>/dev/null | jq -sc 'map(select(type == "array")) | add // []' 2>/dev/null)
+  if [[ -n "$PUBLISHED_JSON" && "$PUBLISHED_JSON" != "[]" ]]; then
+    pub_code=$(jq -nc --arg id "$SERVICE_ID" --argjson items "$PUBLISHED_JSON" '{service_id: $id, items: $items}' | curl -s -o /dev/null -w "%{http_code}" --max-time 30 \
+      -X POST "${SUPABASE_URL}/functions/v1/ingest-published" \
+      -H "Content-Type: application/json" -H "apikey: $SUPABASE_ANON_KEY" -H "Authorization: Bearer $SUPABASE_ANON_KEY" \
+      -H "X-Ingest-Secret: $INGEST_SECRET" -d @-)
+    if [[ "$pub_code" == "201" ]]; then log "✓ publicado → $(jq length <<<"$PUBLISHED_JSON") direcciones"; else log "✗ publicado → HTTP $pub_code"; fi
+  fi
 fi
 
 # ---------- Servicios extra en este mismo host ----------

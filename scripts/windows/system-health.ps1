@@ -21,7 +21,7 @@ function Test-PortListening([int]$port) {
     return [bool](netstat -an | Select-String -Pattern "^\s*TCP\s+\S+:$port\s+\S+\s+(LISTENING|ESCUCHANDO)" -Quiet)
 }
 
-$SCRIPT_VERSION = "1.19.4"
+$SCRIPT_VERSION = "1.20.0"
 
 try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}
 $OutputEncoding = [System.Text.Encoding]::UTF8
@@ -862,6 +862,48 @@ try {
 } catch {
     Write-Log "❌ system-health Error: $($_.Exception.Message)"
 }
+
+# ---------- Qué publica este equipo ----------
+# Tailscale Serve/Funnel y túnel de Cloudflare, para el inventario del portal interno (Red -> Publicado).
+# Va aparte del reporte de salud. Un túnel administrado desde el panel de Cloudflare no dice acá sus dominios.
+try {
+    $pubItems = @()
+    if ($tsExe) {
+        $srv = $null
+        try { $srv = (& $tsExe serve status --json 2>$null | Out-String) | ConvertFrom-Json -ErrorAction Stop } catch {}
+        if ($srv -and $srv.Web) {
+            foreach ($w in $srv.Web.PSObject.Properties) {
+                $isFunnel = [bool]($srv.AllowFunnel -and $srv.AllowFunnel.PSObject.Properties[$w.Name] -and $srv.AllowFunnel.PSObject.Properties[$w.Name].Value)
+                foreach ($hd in $w.Value.Handlers.PSObject.Properties) {
+                    $pubPath = if ($hd.Name -eq '/') { '' } else { $hd.Name }
+                    $pubTo = if ($hd.Value.Proxy) { $hd.Value.Proxy } elseif ($hd.Value.Path) { $hd.Value.Path } else { 'texto' }
+                    $pubItems += [ordered]@{ source = $(if ($isFunnel) { 'tailscale-funnel' } else { 'tailscale-serve' }); address = ($w.Name -replace ':443$', '') + $pubPath; scheme = 'https'; target = "$pubTo"; public = $isFunnel; restricted = $false }
+                }
+            }
+        }
+        if ($srv -and $srv.TCP) {
+            foreach ($t in $srv.TCP.PSObject.Properties) {
+                if ($t.Value.TCPForward) { $pubItems += [ordered]@{ source = 'tailscale-serve'; address = "$($tailscale.self.ip):$($t.Name)"; scheme = 'tcp'; target = "$($t.Value.TCPForward)"; public = $false; restricted = $false } }
+            }
+        }
+    }
+    if (Get-Process -Name cloudflared -ErrorAction SilentlyContinue) {
+        $cfFile = @("$env:SystemRoot\System32\config\systemprofile\.cloudflared\config.yml", "$env:USERPROFILE\.cloudflared\config.yml") | Where-Object { Test-Path $_ } | Select-Object -First 1
+        $cfHost = ''; $cfCount = 0
+        if ($cfFile) {
+            foreach ($ln in Get-Content $cfFile) {
+                if ($ln -match '^[\s-]*hostname:\s*["'']?([^"''\s]+)') { $cfHost = $Matches[1] }
+                elseif ($ln -match '^[\s-]*service:\s*["'']?([^"''\s]+)' -and $cfHost) { $pubItems += [ordered]@{ source = 'cloudflared'; address = $cfHost; scheme = 'https'; target = $Matches[1]; public = $true; restricted = $false }; $cfHost = ''; $cfCount++ }
+            }
+        }
+        if ($cfCount -eq 0) { $pubItems += [ordered]@{ source = 'cloudflared'; address = 'túnel de cloudflare (dominio no visible)'; scheme = 'https'; target = $null; public = $true; restricted = $false } }
+    }
+    if ($pubItems.Count -gt 0) {
+        $pubBody = [ordered]@{ service_id = $SERVICE_ID; items = @($pubItems) } | ConvertTo-Json -Depth 4
+        Invoke-RestMethod -Uri ($HEARTBEAT_URL -replace 'ingest-heartbeat', 'ingest-published') -Method POST -Headers $headers -Body ([Text.Encoding]::UTF8.GetBytes($pubBody)) -ErrorAction Stop | Out-Null
+        Write-Log "✅ publicado → $($pubItems.Count) direcciones"
+    }
+} catch { Write-Log "❌ publicado Error: $($_.Exception.Message)" }
 
 # ---------- Servicios extra en este mismo host ----------
 # Cada servicio de $EXTRA_HEALTH_SERVICES (config.ps1) recibe una copia del heartbeat de hardware.
