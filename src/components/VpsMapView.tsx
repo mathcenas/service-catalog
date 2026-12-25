@@ -3,7 +3,7 @@ import { Pause, Play, Check, X, EyeOff, RefreshCw } from 'lucide-react';
 import { supabase, ClientApp } from '../lib/supabase';
 import { useAuth } from '../contexts/AuthContext';
 import { buildMap, type Container, type TsInfo, type TsPeer, type NodeOverride, type EdgeOverride, type MapNode, type MapRole } from '../lib/serviceMap';
-import { appKind } from '../lib/appKinds';
+import { appKind, appKey, detectApps, type Detected, type DetectedRoles } from '../lib/appKinds';
 
 // Red → Servidores: mapa isométrico de un servidor con Docker, armado del último reporte de
 // system-health (contenedores + Tailscale). Lo que se corrige o confirma queda en
@@ -49,6 +49,7 @@ export function VpsMapView() {
   const [nodeOv, setNodeOv] = useState<NodeOverride[]>([]);
   const [edgeOv, setEdgeOv] = useState<EdgeOverride[]>([]);
   const [apps, setApps] = useState<ClientApp[]>([]);
+  const [detected, setDetected] = useState<Record<string, Detected[]>>({});
   const [selected, setSelected] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [running, setRunning] = useState(() => !matchMedia('(prefers-reduced-motion: reduce)').matches);
@@ -117,6 +118,8 @@ export function VpsMapView() {
           containers: vmContainers, tailscale: tsOf(hostId), at: hp?.at ?? '',
         });
       }
+      setDetected(Object.fromEntries([...latest].map(([sid, { payload: p }]) =>
+        [sid, detectApps(p.server_roles as DetectedRoles | undefined, p.docker_containers as Container[] | undefined)])));
       const names = Object.fromEntries(((cls ?? []) as { id: string; company_name: string }[]).map(c => [c.id, c.company_name]));
       const list = [...byHost.values()].map(h => ({
         ...h,
@@ -432,9 +435,19 @@ export function VpsMapView() {
               {sel.serviceId && (
                 <div>
                   <p className="text-xs font-medium text-gray-600 mb-1">Qué corre</p>
-                  {apps.filter(a => a.service_id === sel.serviceId).length === 0
-                    ? <p className="text-xs text-gray-400">Nada cargado. Se agrega en el formulario del servicio.</p>
-                    : <ul className="text-sm text-gray-700 space-y-0.5">{apps.filter(a => a.service_id === sel.serviceId).map(a => <li key={a.id}>{appKind(a.kind).icon} {a.name}{a.vendor ? <span className="text-gray-400"> · {a.vendor}</span> : null}</li>)}</ul>}
+                  {(() => {
+                    const mine = apps.filter(a => a.service_id === sel.serviceId);
+                    const have = new Set(mine.map(appKey));
+                    // Solo en otro equipo (VM o remoto): una app de este mismo servidor informaría todos sus contenedores
+                    const auto = host?.serviceIds.includes(sel.serviceId!) ? [] : (detected[sel.serviceId!] ?? []).filter(d => !have.has(appKey(d)));
+                    if (!mine.length && !auto.length) return <p className="text-xs text-gray-400">Nada cargado ni detectado.</p>;
+                    return (
+                      <ul className="text-sm text-gray-700 space-y-0.5">
+                        {mine.map(a => <li key={a.id}>{appKind(a.kind).icon} {a.name}{a.vendor ? <span className="text-gray-400"> · {a.vendor}</span> : null}</li>)}
+                        {auto.map(d => <li key={appKey(d)}>{appKind(d.kind).icon} {d.name} <span className="text-xs text-gray-400">· detectado{d.running ? '' : ', detenido'}</span></li>)}
+                      </ul>
+                    );
+                  })()}
                 </div>
               )}
               {sel.role !== 'users' && sel.role !== 'cloud' && (
