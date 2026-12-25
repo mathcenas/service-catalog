@@ -21,7 +21,7 @@ function Test-PortListening([int]$port) {
     return [bool](netstat -an | Select-String -Pattern "^\s*TCP\s+\S+:$port\s+\S+\s+(LISTENING|ESCUCHANDO)" -Quiet)
 }
 
-$SCRIPT_VERSION = "1.21.0"
+$SCRIPT_VERSION = "1.21.1"
 
 try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}
 $OutputEncoding = [System.Text.Encoding]::UTF8
@@ -125,10 +125,11 @@ function Get-HardwareInfo {
             $maxKB += if ($a.MaxCapacityEx) { [double]$a.MaxCapacityEx } else { [double]$a.MaxCapacity }   # Windows 7 no trae MaxCapacityEx
         }
         $types = @{ 20 = 'DDR'; 21 = 'DDR2'; 24 = 'DDR3'; 26 = 'DDR4'; 34 = 'DDR5' }
+        $forms = @{ 8 = 'DIMM'; 12 = 'SO-DIMM' }   # SO-DIMM = la de notebooks y mini PC
         $info.ram_slots  = $slots
         $info.ram_max_gb = [math]::Round($maxKB / 1MB)
         $info.ram_modules = @(Get-CimInstance Win32_PhysicalMemory -ErrorAction Stop | ForEach-Object {
-            [ordered]@{ slot = "$($_.DeviceLocator)".Trim(); gb = [math]::Round($_.Capacity / 1GB, 1); type = $types[[int]$_.SMBIOSMemoryType]
+            [ordered]@{ slot = "$($_.DeviceLocator)".Trim(); gb = [math]::Round($_.Capacity / 1GB, 1); type = $types[[int]$_.SMBIOSMemoryType]; form = $forms[[int]$_.FormFactor]
                         mhz = [int]$_.Speed; part = "$($_.PartNumber)".Trim() }
         })
         return $info
