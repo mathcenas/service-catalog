@@ -12,7 +12,7 @@
 # Version: 1.6.0
 # =============================================================
 
-SCRIPT_VERSION="1.15.0"
+SCRIPT_VERSION="1.16.0"
 
 # ---------- Verificación de dependencias ----------
 if ! command -v jq >/dev/null 2>&1; then
@@ -98,6 +98,38 @@ CPU_CORES=$(nproc --all 2>/dev/null || nproc)
 RAM_TOTAL_B=$(awk '/^MemTotal:/ {print $2 * 1024}' /proc/meminfo 2>/dev/null)
 RAM_TOTAL_GB=$(awk -v r="${RAM_TOTAL_B:-0}" 'BEGIN { printf "%.1f", r / 1073741824 }')
 OS_NAME=$(. /etc/os-release 2>/dev/null && echo "${PRETTY_NAME:-}" || lsb_release -d 2>/dev/null | awk -F': ' '{print $2}' | xargs || echo "")
+
+# ---------- Memoria instalada y placa ----------
+# Para saber si se puede ampliar (Roadmap → Mejoras). El máximo es el que declara el BIOS: puede no ser exacto.
+hardware_info() {
+  local virt model mem
+  model=$(cat /sys/class/dmi/id/sys_vendor /sys/class/dmi/id/product_name 2>/dev/null | xargs)
+  virt=$(systemd-detect-virt 2>/dev/null)
+  if [[ -n "$virt" && "$virt" != "none" ]] || grep -qiE 'vmware|virtual|qemu|kvm|xen|innotek|bochs' <<<"$model"; then
+    jq -nc --arg m "$model" '{virtual: true, model: $m}'; return
+  fi
+  mem=""; command -v dmidecode >/dev/null 2>&1 && mem=$(timeout 10 dmidecode -t 16,17 2>/dev/null | awk -F': *' '
+    function gb(v,  a) { split(v, a, " "); return a[2] == "TB" ? a[1] * 1024 : a[2] == "MB" ? a[1] / 1024 : a[1] + 0 }
+    function flush() { if (dev && size > 0) print "M\t" loc "\t" size "\t" type "\t" mhz "\t" part; dev = 0 }
+    /^Handle/ { flush(); arr = 0 }
+    /^Physical Memory Array/ { arr = 1; use = 0 }
+    /^Memory Device$/ { dev = 1; loc = type = part = ""; size = mhz = 0 }
+    { k = $1; sub(/^[ \t]+/, "", k) }
+    arr && k == "Use" { use = ($2 == "System Memory") }
+    arr && use && k == "Maximum Capacity" { max += gb($2) }
+    arr && use && k == "Number Of Devices" { n += $2 }
+    dev && k == "Size" { size = ($2 ~ /^[0-9]/) ? gb($2) : 0 }
+    dev && k == "Locator" { loc = $2 }
+    dev && k == "Type" { type = $2 }
+    dev && k == "Speed" { mhz = $2 + 0 }
+    dev && k == "Part Number" { part = $2; sub(/[ \t]+$/, "", part) }
+    END { flush(); print "A\t" n + 0 "\t" max + 0 }')
+  jq -Rnc --arg m "$model" '[inputs | split("\t")] as $r | ([$r[] | select(.[0] == "A")] | first) as $a
+    | {virtual: false, model: $m} + (if ($a[1] // "0") == "0" then {} else {ram_slots: ($a[1] | tonumber), ram_max_gb: ($a[2] | tonumber),
+        ram_modules: [$r[] | select(.[0] == "M") | {slot: .[1], gb: (.[2] | tonumber), type: .[3], mhz: (.[4] | tonumber), part: .[5]}]} end)' <<<"$mem"
+}
+HARDWARE_JSON=$(hardware_info 2>/dev/null)
+jq -e . >/dev/null 2>&1 <<<"$HARDWARE_JSON" || HARDWARE_JSON="null"
 
 # ---------- CPU ----------
 CORES=$(nproc)
@@ -632,6 +664,7 @@ PAYLOAD=$(jq -n \
   --arg cpu_model "$CPU_MODEL" \
   --argjson cpu_cores "$CPU_CORES" \
   --argjson ram_total_gb "$RAM_TOTAL_GB" \
+  --argjson hardware "$HARDWARE_JSON" \
   --arg os_name "$OS_NAME" \
   --arg script_version "$SCRIPT_VERSION" \
   '{
@@ -665,6 +698,7 @@ PAYLOAD=$(jq -n \
       cpu_model: (if $cpu_model == "" then null else $cpu_model end),
       cpu_cores: $cpu_cores,
       ram_total_gb: $ram_total_gb,
+      hardware: $hardware,
       os_name: (if $os_name == "" then null else $os_name end),
       script_version: $script_version
     }

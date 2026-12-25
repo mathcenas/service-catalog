@@ -21,7 +21,7 @@ function Test-PortListening([int]$port) {
     return [bool](netstat -an | Select-String -Pattern "^\s*TCP\s+\S+:$port\s+\S+\s+(LISTENING|ESCUCHANDO)" -Quiet)
 }
 
-$SCRIPT_VERSION = "1.20.0"
+$SCRIPT_VERSION = "1.21.0"
 
 try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}
 $OutputEncoding = [System.Text.Encoding]::UTF8
@@ -110,6 +110,31 @@ try {
     $cpuUsage = 0; $cpuName = $null; $cpuCores = 0; $cpuThreads = 0
     $ramUsePct = 0; $ramTotalGB = 0; $diskUsePct = 0; $diskFreeGB = 0
 }
+
+# ---------- Memoria instalada y placa ----------
+# Para saber si se puede ampliar (Roadmap → Mejoras). El máximo es el que declara el BIOS: puede no ser exacto.
+function Get-HardwareInfo {
+    try {
+        $cs = Get-CimInstance Win32_ComputerSystem -ErrorAction Stop
+        $id = "$($cs.Manufacturer) $($cs.Model)"
+        $info = [ordered]@{ virtual = [bool]($id -match 'VMware|Virtual|QEMU|KVM|Xen|innotek|Bochs'); model = ($id -replace '\s+', ' ').Trim() }
+        if ($info.virtual) { return $info }
+        $slots = 0; $maxKB = [double]0
+        foreach ($a in @(Get-CimInstance Win32_PhysicalMemoryArray -ErrorAction Stop | Where-Object { $_.Use -eq 3 })) {
+            $slots += [int]$a.MemoryDevices
+            $maxKB += if ($a.MaxCapacityEx) { [double]$a.MaxCapacityEx } else { [double]$a.MaxCapacity }   # Windows 7 no trae MaxCapacityEx
+        }
+        $types = @{ 20 = 'DDR'; 21 = 'DDR2'; 24 = 'DDR3'; 26 = 'DDR4'; 34 = 'DDR5' }
+        $info.ram_slots  = $slots
+        $info.ram_max_gb = [math]::Round($maxKB / 1MB)
+        $info.ram_modules = @(Get-CimInstance Win32_PhysicalMemory -ErrorAction Stop | ForEach-Object {
+            [ordered]@{ slot = "$($_.DeviceLocator)".Trim(); gb = [math]::Round($_.Capacity / 1GB, 1); type = $types[[int]$_.SMBIOSMemoryType]
+                        mhz = [int]$_.Speed; part = "$($_.PartNumber)".Trim() }
+        })
+        return $info
+    } catch { return $null }
+}
+$hardware = Get-HardwareInfo
 
 $hwStatus = if   ($diskUsePct -gt 90 -or $ramUsePct -gt 92 -or $cpuUsage -gt 95) { "failed" }
             elseif ($diskUsePct -gt 75 -or $ramUsePct -gt 80 -or $cpuUsage -gt 80) { "warning" }
@@ -827,6 +852,7 @@ $hwData = @{
         cpu_threads    = $cpuThreads
         ram_pct        = $ramUsePct
         ram_total_gb   = $ramTotalGB
+        hardware       = $hardware
         disk_pct       = $diskUsePct
         disk_free_gb   = $diskFreeGB
         uptime_str     = $uptimeStr

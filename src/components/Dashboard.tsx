@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback, lazy, Suspense } from 'react';
+import type { ComponentProps } from 'react';
 import { Users, Server, DollarSign, Plus, LogOut, Upload, FolderOpen, CreditCard, Rocket, FileText, Activity, Database, Settings, Clock, CheckCircle2, AlertTriangle, Wrench, XCircle, Globe, MonitorSmartphone, Mail, Menu, X, Network, Bell, ShieldAlert, WifiOff, HardDrive, BookOpen, CalendarDays, Flag } from 'lucide-react';
 import { supabase, Client, Service, Project, ServiceType } from '../lib/supabase';
 import { backupMaxAgeHours } from '../lib/backupSchedule';
@@ -16,6 +17,7 @@ const ProjectList = lazy(() => import('./ProjectList').then(m => ({ default: m.P
 const ImportModal = lazy(() => import('./ImportModal').then(m => ({ default: m.ImportModal })));
 const PaymentsView = lazy(() => import('./PaymentsView').then(m => ({ default: m.PaymentsView })));
 const RoadmapManager = lazy(() => import('./RoadmapManager').then(m => ({ default: m.RoadmapManager })));
+const ImprovementsView = lazy(() => import('./ImprovementsView').then(m => ({ default: m.ImprovementsView })));
 const LicenseManager = lazy(() => import('./LicenseManager').then(m => ({ default: m.LicenseManager })));
 import type { TelemetryFocus } from './TelemetryDashboard';
 const TelemetryDashboard = lazy(() => import('./TelemetryDashboard').then(m => ({ default: m.TelemetryDashboard })));
@@ -52,6 +54,21 @@ function NetworkTab() {
         <button className={pill(view === 'incidentes')} onClick={() => setView('incidentes')}>Incidentes</button>
       </div>
       <div className="flex-1 min-h-0">{view === 'red' ? <NetworkTopologyPage /> : view === 'publicado' ? <PublishedView /> : view === 'servidores' ? <VpsMapView /> : view === 'corre' ? <RunningView /> : view === 'dependencias' ? <DependencyView /> : view === 'equipos' ? <NetworkInventoryView /> : <CriticalDevicesView />}</div>
+    </div>
+  );
+}
+
+/** Roadmap, y las mejoras que surgen de los reportes de los equipos (internas hasta pasarlas al roadmap) */
+function RoadmapTab(props: ComponentProps<typeof RoadmapManager>) {
+  const [view, setView] = useState<'roadmap' | 'mejoras'>('roadmap');
+  const pill = (on: boolean) => `px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${on ? 'bg-sky-600 text-white' : 'bg-white border border-slate-200 text-slate-600 hover:text-slate-900'}`;
+  return (
+    <div className="space-y-3">
+      <div className="flex gap-2 flex-wrap">
+        <button className={pill(view === 'roadmap')} onClick={() => setView('roadmap')}>Roadmap</button>
+        <button className={pill(view === 'mejoras')} onClick={() => setView('mejoras')}>Mejoras posibles</button>
+      </div>
+      {view === 'roadmap' ? <RoadmapManager {...props} /> : <ImprovementsView />}
     </div>
   );
 }
@@ -551,7 +568,7 @@ export function Dashboard() {
         )}
 
         {activeTab === 'roadmap' && (
-          <RoadmapManager clients={clients} services={services} />
+          <RoadmapTab clients={clients} services={services} />
         )}
 
         {activeTab === 'hours' && (
