@@ -21,7 +21,7 @@ function Test-PortListening([int]$port) {
     return [bool](netstat -an | Select-String -Pattern "^\s*TCP\s+\S+:$port\s+\S+\s+(LISTENING|ESCUCHANDO)" -Quiet)
 }
 
-$SCRIPT_VERSION = "1.21.1"
+$SCRIPT_VERSION = "1.22.0"
 
 try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}
 $OutputEncoding = [System.Text.Encoding]::UTF8
@@ -92,9 +92,24 @@ try {
 } catch { $localIps = @() }
 
 # ---------- 1. HARDWARE (CPU / RAM / Disco C:) ----------
+# Uso real del procesador: promedio de 15 s con este script quieto (1.22.0). LoadPercentage mide el último segundo,
+# justo cuando arranca PowerShell: un equipo sin uso figuraba en 35-40 % todo el día.
+function Get-CpuAverage([int]$Seconds = 15) {
+    try {
+        $q = { Get-CimInstance Win32_PerfRawData_PerfOS_Processor -Filter "Name='_Total'" -ErrorAction Stop }
+        Start-Sleep -Seconds 3
+        $a = & $q; Start-Sleep -Seconds $Seconds; $b = & $q
+        $time = [double]$b.Timestamp_Sys100NS - [double]$a.Timestamp_Sys100NS
+        if ($time -le 0) { return $null }
+        # El contador guarda el tiempo libre: lo usado es el resto
+        $pct = 100 * (1 - ([double]$b.PercentProcessorTime - [double]$a.PercentProcessorTime) / $time)
+        return [math]::Round([math]::Min(100, [math]::Max(0, $pct)), 1)
+    } catch { return $null }
+}
+$cpuAverage = Get-CpuAverage
 try {
     $cpuObj    = Get-CimInstance Win32_Processor
-    $cpuUsage  = ($cpuObj | Measure-Object -Property LoadPercentage -Average).Average
+    $cpuUsage  = if ($null -ne $cpuAverage) { $cpuAverage } else { ($cpuObj | Measure-Object -Property LoadPercentage -Average).Average }
     $cpuName   = ($cpuObj | Select-Object -First 1).Name -replace '\s+', ' '
     $cpuCores  = ($cpuObj | Measure-Object -Property NumberOfCores -Sum).Sum
     $cpuThreads = ($cpuObj | Measure-Object -Property NumberOfLogicalProcessors -Sum).Sum
