@@ -3,6 +3,7 @@ import { Search } from 'lucide-react';
 import { supabase, type ClientApp } from '../lib/supabase';
 import { appKind, appKey, detectApps, type Detected, type DetectedRoles } from '../lib/appKinds';
 import type { Container } from '../lib/serviceMap';
+import { groupByHost } from '../lib/hosts';
 import { DetectedPicker } from './DetectedPicker';
 
 // Red → Qué corre: qué hay en cada equipo de todos los clientes. Se llena solo con el último system-health
@@ -13,7 +14,6 @@ type Hb = { service_id: string; received_at: string; public_ip: string | null; l
 type Host = { svc: Svc; ids: string[]; at: string; detected: Detected[] };
 
 const svcName = (s: Svc) => s.business_name || s.name;
-const isHost = (s: Svc) => /vps|server|servidor/i.test(s.service_types?.name ?? '');
 const fmt = (iso: string) => new Date(iso).toLocaleString('es-UY', { timeZone: 'America/Montevideo', day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
 const HOURS = 26, STALE_MS = 3 * 3_600_000;
 
@@ -46,18 +46,11 @@ export function RunningView() {
       const byId = new Map(((svcs ?? []) as unknown as Svc[]).map(s => [s.id, s]));
       const latest = new Map<string, Hb>();
       for (const h of (hbs ?? []) as unknown as Hb[]) if (!latest.has(h.service_id)) latest.set(h.service_id, h);
-      // Varios servicios pueden informar el mismo equipo (un VPS y sus apps): un solo bloque, a nombre del servidor
-      const byHost = new Map<string, Host>();
-      for (const h of latest.values()) {
+      const list = groupByHost([...latest.values()].flatMap(h => {
         const svc = byId.get(h.service_id);
-        if (!svc) continue;
-        const key = h.public_ip || h.local_ip ? `${svc.client_id}|${h.public_ip ?? ''}|${h.local_ip ?? ''}` : svc.id;
-        const prev = byHost.get(key);
-        if (!prev) { byHost.set(key, { svc, ids: [svc.id], at: h.received_at, detected: detectApps(h.roles, h.docker) }); continue; }
-        prev.ids.push(svc.id);
-        if (!isHost(prev.svc) && isHost(svc)) prev.svc = svc;
-      }
-      setHosts([...byHost.values()].filter(h => h.detected.length));
+        return svc ? [{ svc, publicIp: h.public_ip, localIp: h.local_ip, report: h }] : [];
+      }));
+      setHosts(list.map(h => ({ svc: h.svc, ids: h.ids, at: h.report.received_at, detected: detectApps(h.report.roles, h.report.docker) })).filter(h => h.detected.length));
       setClients(Object.fromEntries(((cls ?? []) as { id: string; company_name: string }[]).map(c => [c.id, c.company_name])));
       setLoading(false);
     })();
