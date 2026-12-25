@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Version: 1.4.0
+# Version: 1.6.0
 #
 # backup.sh - Backup genérico para VPS con Docker + notificación a Uptime Kuma (push monitor)
 #             + reporte a Supabase ingest
@@ -40,7 +40,7 @@ RETENTION_DAYS="${RETENTION_DAYS:-7}"
 DEST_TYPE="${DEST_TYPE:-local}"        # local | rsync | rclone
 RSYNC_DEST="${RSYNC_DEST:-}"
 RSYNC_SSH_KEY="${RSYNC_SSH_KEY:-}"
-SCRIPT_VERSION="1.5.0"
+SCRIPT_VERSION="1.6.0"
 # "manual" si lo corre una persona en una terminal, "scheduled" desde cron (ver ingest-backup)
 if [[ -t 0 || -t 1 || -t 2 ]]; then RUN_MODE="${RUN_MODE:-manual}"; else RUN_MODE="${RUN_MODE:-scheduled}"; fi
 RCLONE_REMOTE="${RCLONE_REMOTE:-}"
@@ -223,18 +223,25 @@ send_email() {
 on_error() {
   local exit_code=$?
   local line=$1
+  fail "Fallo en línea ${line} (exit ${exit_code}) en ${HOST_TAG}" "$exit_code"
+}
+# Avisa la falla y limpia lo que quedó a medias. Un "exit" directo no pasa por el trap de ERR: hasta la 1.5.0
+# un tar fallido (disco lleno) no se informaba y dejaba el .tmp ocupando el disco (1.6.0).
+fail() {
+  trap - ERR
+  set +e
+  local msg="$1" exit_code="${2:-1}"
   local elapsed=$(( $(date +%s) - START_TS ))
-  local msg="Fallo en línea ${line} (exit ${exit_code}) en ${HOST_TAG}"
   echo "ERROR: $msg" >&2
   notify_kuma "down" "$msg"
   report_ingest "failed" "0" "$elapsed" "${DEST_TYPE:-local}"
   send_email "down" "❌ Backup FALLÓ - ${HOST_TAG}" \
     "El backup de ${HOST_TAG} falló.
-Línea: ${line}
+Motivo: ${msg}
 Código de salida: ${exit_code}
 Fecha: $(date '+%Y-%m-%d %H:%M:%S')
 Revisar logs en el servidor para más detalle."
-  rm -rf "$STAGING_DIR" "$ARCHIVE_TMP"
+  rm -rf "$STAGING_DIR" "$ARCHIVE_TMP" ${PGDUMP_DIR:+"$PGDUMP_DIR"}
   exit "$exit_code"
 }
 trap 'on_error $LINENO' ERR
@@ -242,6 +249,8 @@ trap 'sleep 0.2' EXIT  # dar tiempo al subshell de tee para vaciar el buffer
 
 # ---------- Preparación ----------
 mkdir -p "$BACKUP_ROOT"
+# Archivos a medias de corridas que fallaron (el lock asegura que no hay otra en curso)
+find "$BACKUP_ROOT" -maxdepth 1 -name "${HOST_TAG}_*.tar.gz.tmp" -print -delete | sed 's/^/Borrado archivo a medias: /'
 
 # ---------- Dump de Postgres (si hay contenedores configurados) ----------
 # Los dumps se escriben en un directorio temporal pequeño; se incluyen en el
@@ -260,8 +269,7 @@ fi
 # ---------- Validar que existan los directorios fuente ----------
 for dir in $SRC_DIRS; do
   if [[ ! -e "$dir" ]]; then
-    echo "ERROR: el path '$dir' (definido en SRC_DIRS) no existe en este servidor." >&2
-    exit 1
+    fail "El path '$dir' (definido en SRC_DIRS) no existe en este servidor"
   fi
 done
 
@@ -278,6 +286,17 @@ if (( ${#_existing[@]} > KEEP_N )); then
     echo "Prune pre-build: borrando backup viejo $_old"
     rm -f -- "$_old"
   done
+fi
+
+# ---------- ¿Entra? ----------
+# Se compara con el último backup (+5 %): mejor avisar que llenar el disco y tirar abajo las apps (1.6.0)
+_last="$(ls -1t "$BACKUP_ROOT"/"${HOST_TAG}"_*.tar.gz 2>/dev/null | head -1 || true)"
+if [[ -n "$_last" ]]; then
+  _need=$(( $(stat -c%s "$_last") * 105 / 100 ))
+  _free="$(df -PB1 "$BACKUP_ROOT" | awk 'NR==2 {print $4}')"
+  if (( _free < _need )); then
+    fail "Sin espacio en ${BACKUP_ROOT}: quedan $(( _free / 1073741824 )) GB y el último backup ocupa $(( _need / 1073741824 )) GB"
+  fi
 fi
 
 # ---------- Armado del archive en un solo paso ----------
@@ -301,8 +320,7 @@ echo "Comprimiendo: $SRC_DIRS${PGDUMP_DIR:+ + pgdumps}"
 tar czf "$ARCHIVE_TMP" "${TAR_EXCLUDES[@]}" "${TAR_SOURCES[@]}" || {
   TAR_EC=$?
   if [[ $TAR_EC -ge 2 ]]; then
-    echo "ERROR: tar falló con exit_code=$TAR_EC" >&2
-    exit $TAR_EC
+    fail "tar falló (exit ${TAR_EC}), puede ser disco lleno" "$TAR_EC"
   fi
   # exit_code=1 = archivos modificados durante el backup (warning, no error)
   echo "ADVERTENCIA: tar exit_code=1 (archivos modificados durante compresión)" >&2
@@ -322,8 +340,7 @@ case "$DEST_TYPE" in
     ;;
   rsync)
     if [[ -z "$RSYNC_DEST" ]]; then
-      echo "ERROR: DEST_TYPE=rsync pero RSYNC_DEST no está seteado" >&2
-      exit 1
+      fail "DEST_TYPE=rsync pero RSYNC_DEST no está seteado"
     fi
     rsync_opts=(-avz)
     if [[ -n "$RSYNC_SSH_KEY" ]]; then
@@ -333,14 +350,12 @@ case "$DEST_TYPE" in
     ;;
   rclone)
     if [[ -z "$RCLONE_REMOTE" ]]; then
-      echo "ERROR: DEST_TYPE=rclone pero RCLONE_REMOTE no está seteado" >&2
-      exit 1
+      fail "DEST_TYPE=rclone pero RCLONE_REMOTE no está seteado"
     fi
     rclone copy "$ARCHIVE_PATH" "$RCLONE_REMOTE/"
     ;;
   *)
-    echo "ERROR: DEST_TYPE desconocido: $DEST_TYPE (usar local|rsync|rclone)" >&2
-    exit 1
+    fail "DEST_TYPE desconocido: $DEST_TYPE (usar local|rsync|rclone)"
     ;;
 esac
 
