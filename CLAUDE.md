@@ -62,6 +62,7 @@ No hay suite de tests. Según lo que se toque:
 - **Bloques para pegar en la consola:** `} else {` en la misma línea, o envolver todo en `& { ... }`. Pegado línea por línea, el `if` se corta.
 - **Unidades mapeadas:** una tarea programada no ve `Z:`. Usar la ruta `\\servidor\carpeta`. Tampoco hereda la credencial con la que entró tu ventana (`Get-SmbConnection` la muestra): correrla con el usuario del equipo, no SYSTEM, y guardarle la credencial con `cmdkey /add:servidor /user:… /pass`.
 - **Sumar por destino:** si la herramienta da un solo tiempo o tamaño para varios discos, no contarlo una vez por disco.
+- **Memoria máxima según el BIOS:** suele quedar corta (un mini PC declara 32 GB y el fabricante admite 64). Antes de decir que un equipo no se puede ampliar o qué módulo comprar, buscar el modelo exacto: un mini PC usa SO-DIMM, no DIMM.
 
 Cuando el usuario corrija algo que se puede repetir, agregar acá una línea con la regla.
 

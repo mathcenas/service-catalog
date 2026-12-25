@@ -3,7 +3,7 @@
 
 export type HardwareInfo = {
   virtual?: boolean; model?: string; ram_slots?: number; ram_max_gb?: number;
-  ram_modules?: { slot?: string; gb: number; type?: string | null; mhz?: number; part?: string }[];
+  ram_modules?: { slot?: string; gb: number; type?: string | null; form?: string | null; mhz?: number; part?: string }[];
 } | null;
 type Disk = { model?: string; serial?: string; capacity?: string; type?: string; temp_c?: number | null; power_on_hours?: number | null; reallocated_sectors?: number | null };
 export type EquipmentStats = {
@@ -37,11 +37,12 @@ function ramPlan(st: EquipmentStats, isVirtual: boolean): string {
   const hw = st.payload.hardware, mods = hw?.ram_modules ?? [];
   if (!hw?.ram_slots || !mods.length) return 'Falta saber qué memoria admite: lo informa la próxima versión de system-health.';
   const total = mods.reduce((s, m) => s + m.gb, 0), free = hw.ram_slots - mods.length;
-  const kinds = [...new Set(mods.map(m => [m.type, m.mhz && `${m.mhz} MHz`].filter(Boolean).join(' ')))].filter(Boolean).join(' / ');
+  const kinds = [...new Set(mods.map(m => [m.type, m.form, m.mhz && `${m.mhz} MHz`].filter(Boolean).join(' ')))].filter(Boolean).join(' / ');
   const now = `Tiene ${mods.map(m => `${n0(m.gb)} GB`).join(' + ')}${kinds ? ` (${kinds})` : ''} en ${mods.length} de ${hw.ram_slots} ranuras.`;
   const max = hw.ram_max_gb && hw.ram_max_gb >= total ? hw.ram_max_gb : null;
-  if (max && max <= total) return `${now} Según el BIOS ya está en su máximo: para crecer hay que cambiar el equipo.`;
-  return `${now} ${free > 0 ? `Quedan ${free} libres: se puede sumar sin sacar lo que hay.` : 'No quedan libres: hay que reemplazar módulos.'}${max ? ` El BIOS declara hasta ${n0(max)} GB.` : ''}`;
+  const room = `${free > 0 ? `Quedan ${free} libres: se puede sumar sin sacar lo que hay.` : 'No quedan libres: hay que reemplazar módulos.'}`;
+  // El máximo del BIOS suele quedar corto (visto: declara 32 GB y el fabricante admite 64): nunca descartar por ese dato
+  return `${now} ${room}${!max ? '' : max > total ? ` El BIOS declara hasta ${n0(max)} GB.` : ` El BIOS declara ${n0(max)} GB como máximo, pero ese dato suele quedar corto: confirmarlo en la ficha del modelo${hw.model ? ` (${hw.model})` : ''}.`}`;
 }
 
 export function improvementsFor(st: EquipmentStats, opts: { isVirtual: boolean; hostsVms: boolean; now?: number }): Improvement[] {
