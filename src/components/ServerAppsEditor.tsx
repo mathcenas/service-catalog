@@ -1,12 +1,14 @@
 import { useEffect, useState } from 'react';
-import { Plus, Trash2, Save, Sparkles } from 'lucide-react';
+import { Plus, Trash2, Save } from 'lucide-react';
 import { supabase, ClientApp, AppKind } from '../lib/supabase';
 import { useAuth } from '../contexts/AuthContext';
-import { APP_KINDS, appKind, DetectedRoles } from '../lib/appKinds';
+import { APP_KINDS, appKind, appKey, detectApps, type Detected, type DetectedRoles } from '../lib/appKinds';
+import type { Container } from '../lib/serviceMap';
+import { DetectedPicker } from './DetectedPicker';
 
 // "Qué corre en este equipo": apps de proveedores, impresoras y carpetas compartidas, servicios.
-// Se guarda en client_apps con service_id = este servicio. Lo que detecta el script de salud de
-// Windows (payload.server_roles) aparece como sugerencia para sumar con un clic.
+// Se guarda en client_apps con service_id = este servicio. Lo que detecta el script de salud
+// (roles de Windows y contenedores) aparece como sugerencia; el cliente solo ve lo que se agrega.
 
 type Draft = { kind: AppKind; name: string; vendor: string; support_phone: string; whatsapp_url: string; notes: string };
 const empty = (kind: AppKind = 'app', name = '', notes = ''): Draft => ({ kind, name, vendor: '', support_phone: '', whatsapp_url: '', notes });
@@ -14,7 +16,7 @@ const empty = (kind: AppKind = 'app', name = '', notes = ''): Draft => ({ kind, 
 export function ServerAppsEditor({ serviceId, clientId }: { serviceId: string; clientId: string }) {
   const { user } = useAuth();
   const [items, setItems] = useState<ClientApp[]>([]);
-  const [detected, setDetected] = useState<{ kind: AppKind; name: string; notes: string }[]>([]);
+  const [detected, setDetected] = useState<Detected[]>([]);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
@@ -27,14 +29,9 @@ export function ServerAppsEditor({ serviceId, clientId }: { serviceId: string; c
     ]);
     const list = (apps ?? []) as ClientApp[];
     setItems(list);
-    const roles = ((hb?.payload as Record<string, unknown> | null)?.server_roles ?? null) as DetectedRoles | null;
-    const have = new Set(list.map(a => `${a.kind}:${a.name.toLowerCase()}`));
-    const sug = [
-      ...(roles?.shares ?? []).map(s => ({ kind: 'share' as AppKind, name: s.name, notes: [s.path, s.description].filter(Boolean).join(' — ') })),
-      ...(roles?.printers ?? []).map(p => ({ kind: 'printer' as AppKind, name: p.share_name || p.name, notes: p.driver ?? '' })),
-      ...(roles?.services ?? []).map(s => ({ kind: (/sql|postgres|mysql/i.test(s.svc) ? 'database' : 'service') as AppKind, name: s.name, notes: s.status ? `Servicio ${s.svc} (${s.status})` : `Servicio ${s.svc}` })),
-    ].filter(x => !have.has(`${x.kind}:${x.name.toLowerCase()}`));
-    setDetected(sug);
+    const p = (hb?.payload ?? {}) as { server_roles?: DetectedRoles; docker_containers?: Container[] };
+    const have = new Set(list.map(appKey));
+    setDetected(detectApps(p.server_roles, p.docker_containers).filter(d => !have.has(appKey(d))));
   };
 
   useEffect(() => { load(); /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, [serviceId]);
@@ -85,18 +82,9 @@ export function ServerAppsEditor({ serviceId, clientId }: { serviceId: string; c
       })}
       {items.length === 0 && !draft && <p className="text-xs text-gray-400">Todavía no hay nada cargado en este equipo.</p>}
 
-      {detected.length > 0 && !draft && (
-        <div className="rounded-lg border border-dashed border-gray-300 p-2.5 space-y-1.5">
-          <p className="text-xs font-medium text-gray-600 inline-flex items-center gap-1"><Sparkles className="w-3.5 h-3.5" /> Detectado en el equipo</p>
-          <div className="flex flex-wrap gap-1.5">
-            {detected.map(d => (
-              <button key={`${d.kind}:${d.name}`} type="button" onClick={() => setDraft(empty(d.kind, d.name, d.notes))}
-                className="inline-flex items-center gap-1 text-xs border border-gray-200 bg-white hover:border-blue-400 rounded-full px-2 py-0.5" title="Sumar a la lista">
-                <span aria-hidden="true">{appKind(d.kind).icon}</span> {d.name} <Plus className="w-3 h-3 text-blue-600" />
-              </button>
-            ))}
-          </div>
-        </div>
+      {!draft && (
+        <DetectedPicker detected={detected} serviceId={serviceId} clientId={clientId} sortFrom={items.length} onAdded={load}
+          onEdit={d => setDraft(empty(d.kind, d.name, d.notes))} />
       )}
 
       {draft ? (

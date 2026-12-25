@@ -585,9 +585,13 @@ export function TelemetryDashboard({ services, clients, focus }: Props) {
         .maybeSingle();
       if (yd) setYesterdayOutdated(yd.outdated_count);
 
-      await supabase
+      // user_id es obligatorio: sin él no se guardaba nunca y la comparación con ayer no aparecía
+      const { data: { session } } = await supabase.auth.getSession();
+      if (!session) return;
+      const { error } = await supabase
         .from('script_version_snapshots')
-        .upsert({ snapshot_date: today, outdated_count: outdatedScripts.length }, { onConflict: 'user_id,snapshot_date' });
+        .upsert({ user_id: session.user.id, snapshot_date: today, outdated_count: outdatedScripts.length }, { onConflict: 'user_id,snapshot_date' });
+      if (error) console.error('script_version_snapshots:', error.message);
     })();
   }, [latestVersions, outdatedScripts.length]);
 
