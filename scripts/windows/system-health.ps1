@@ -21,7 +21,7 @@ function Test-PortListening([int]$port) {
     return [bool](netstat -an | Select-String -Pattern "^\s*TCP\s+\S+:$port\s+\S+\s+(LISTENING|ESCUCHANDO)" -Quiet)
 }
 
-$SCRIPT_VERSION = "1.22.0"
+$SCRIPT_VERSION = "1.23.0"
 
 try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}
 $OutputEncoding = [System.Text.Encoding]::UTF8
@@ -90,6 +90,22 @@ try {
         Where-Object { $_.IPAddress -notmatch '^(127\.|169\.254\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.)' } |
         ForEach-Object { $_.IPAddress } | Sort-Object -Unique)
 } catch { $localIps = @() }
+if (-not (Get-Command Get-NetIPAddress -ErrorAction SilentlyContinue)) {
+    # Windows 7 / 2008 R2 no tienen Get-NetIPAddress: mismos datos por WMI (1.23.0). La LAN es la placa con puerta de enlace
+    try {
+        $tsRx  = '^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.'
+        $nics  = @(Get-WmiObject Win32_NetworkAdapterConfiguration -Filter 'IPEnabled=True' -ErrorAction Stop)
+        $allV4 = @($nics | ForEach-Object { $_.IPAddress } | Where-Object { $_ -match '^\d+\.\d+\.\d+\.\d+$' -and $_ -notmatch '^(127\.|169\.254\.)' })
+        $tailscaleIp = $allV4 | Where-Object { $_ -match $tsRx } | Select-Object -First 1
+        $localIps = @($allV4 | Where-Object { $_ -notmatch $tsRx } | Sort-Object -Unique)
+        $lanNic = $nics | Where-Object { $_.DefaultIPGateway } | Sort-Object { $_.IPConnectionMetric } | Select-Object -First 1
+        if ($lanNic) {
+            $localIp = $lanNic.IPAddress | Where-Object { $localIps -contains $_ } | Select-Object -First 1
+            if ($localIp) { $macAddress = $lanNic.MACAddress }
+        }
+        if (-not $localIp) { $localIp = $localIps | Select-Object -First 1 }
+    } catch {}
+}
 
 # ---------- 1. HARDWARE (CPU / RAM / Disco C:) ----------
 # Uso real del procesador: promedio de 15 s con este script quieto (1.22.0). LoadPercentage mide el último segundo,

@@ -163,7 +163,9 @@ Deno.serve(async (req: Request) => {
         const pub = typeof payload.public_ip === "string" ? payload.public_ip.trim() : "";
         if (pub && pub !== service.ip_public) svcUpdate.ip_public = pub;
         const lans = Array.isArray(payload.lans) ? payload.lans : [];
-        const firstLan = lans.find((l: any) => typeof l?.address === "string");
+        // La LAN es la primera red de una interfaz real: "*B" es una interfaz borrada y las de loopback no son la oficina
+        const firstLan = lans.find((l: any) => typeof l?.address === "string" && !/^\*|loopback/i.test(String(l?.interface ?? "")))
+          ?? lans.find((l: any) => typeof l?.address === "string");
         const lanIp = firstLan ? String(firstLan.address).split("/")[0] : "";
         if (lanIp && lanIp !== service.ip_internal) svcUpdate.ip_internal = lanIp;
 
@@ -173,7 +175,7 @@ Deno.serve(async (req: Request) => {
         if (typeof payload.identity === "string" && payload.identity) specsUpdate.hostname = payload.identity;
         if (typeof payload.ddns_name === "string" && payload.ddns_name) specsUpdate.ddns_name = payload.ddns_name;
         const nets = lans.map((l: any) => l?.network).filter((n: unknown) => typeof n === "string");
-        if (nets.length) specsUpdate.lan_networks = nets;
+        if (nets.length) specsUpdate.lan_networks = [...new Set(nets)];
         const wg = Array.isArray(payload.wireguard) ? payload.wireguard : [];
         if (wg.length) {
           specsUpdate.wireguard = wg.map((w: any) => ({

@@ -25,6 +25,8 @@ const STATUS_STYLE: Record<string, string> = {
   Pending:   'bg-slate-100 text-slate-600',
 };
 
+const isPrivateIp = (ip: string) => /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(ip.trim());
+
 const spec = (s: Service, k: string): string | null => {
   const v = (s.specifications as Record<string, unknown> | null)?.[k];
   return v != null && v !== '' ? String(v) : null;
@@ -178,8 +180,12 @@ export function InfrastructureView({ services, clients }: Props) {
             </thead>
             <tbody className="divide-y divide-gray-50">
               {filtered.map(({ service, client, domain, anydesk, hostname, os, tailscaleIp }) => {
-                const publicIp = service.ip_public || service.server_ip;
-                const lanIp = service.ip_internal && service.ip_internal !== publicIp ? service.ip_internal : null;
+                // server_ip se carga a mano y puede ser privada: en ese caso es LAN, no WAN
+                const manualIp = service.server_ip || null;
+                const manualIsLan = !!manualIp && isPrivateIp(manualIp);
+                const publicIp = service.ip_public || (manualIsLan ? null : manualIp);
+                const internalIp = service.ip_internal || (manualIsLan ? manualIp : null);
+                const lanIp = internalIp !== publicIp ? internalIp : null;
                 return (
                   <tr key={service.id} className="hover:bg-slate-50 transition-colors align-top">
                     <td className="px-4 py-3 font-medium text-gray-800 whitespace-nowrap">{client.company_name}</td>
