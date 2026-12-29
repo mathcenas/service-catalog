@@ -48,6 +48,7 @@ No hay suite de tests. Según lo que se toque:
 - `backed_up_at` es cuándo corrió la copia; `created_at`, cuándo llegó el reporte. Las alertas usan `backed_up_at`.
 - `ingest-backup` ignora repetidos (mismo servicio, trabajo y hora). Si un reporte "no llega", ver primero si está cargado en otro servicio.
 - Cada trabajo tiene su alerta: que uno ande bien no cierra ni tapa la del otro. El nombre del trabajo no lleva cantidades ni fechas, porque cada nombre distinto es un trabajo nuevo.
+- Copia que se desactiva a propósito: poner `expected_interval_hours = 87600` en su última corrida. No alerta más, cierra su ticket, no se ve en el portal del cliente y conserva el historial.
 - `sync-alert-tickets` corre cada hora y cierra después de 2 chequeos sin alerta.
 - Un ticket automático carga 1 h **solo** si la copia buena se corrió a mano (`run_mode = 'manual'`), una sola vez por cliente en 3 h. Todo lo demás cierra sin horas.
 - Kopia: hasta 10 archivos sin leer es advertencia, no falla (hasta 9 en los avisos directos: Kopia lista 10 como mucho y ahí pueden ser más).

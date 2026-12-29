@@ -66,11 +66,15 @@ export function jobMaxAgeHours(
   return max;
 }
 
+/** Marca de "dado de baja a propósito" en expected_interval_hours (la misma que usa sync-alert-tickets) */
+export const JOB_OFF_INTERVAL_H = 87600;
+
 /**
  * Un job que no corre hace más de 30 días mientras el servicio tiene otros jobs más nuevos
  * es un job viejo (renombrado o dado de baja): no se muestra como vencido.
  */
-export function isRetiredJob(lastRunIso: string, newestRunOfServiceIso: string): boolean {
+export function isRetiredJob(lastRunIso: string, newestRunOfServiceIso: string, expectedIntervalHours?: number | null): boolean {
+  if (Number(expectedIntervalHours) >= JOB_OFF_INTERVAL_H) return true;
   const last = new Date(lastRunIso).getTime();
   const newest = new Date(newestRunOfServiceIso).getTime();
   return Date.now() - last > 30 * 86_400_000 && newest - last > 7 * 86_400_000;

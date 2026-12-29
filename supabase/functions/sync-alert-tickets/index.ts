@@ -220,6 +220,9 @@ async function currentAlerts(openKeys: Set<string>): Promise<Alert[]> {
 // noches mientras otro trabajo sale bien. Acá cada trabajo se compara con su propia frecuencia.
 const JOB_RETIRED_DAYS = 14;  // sin correr hace más: dado de baja o renombrado (la alerta del servicio cubre el silencio total)
 const JOB_FAILED_HOURS = 72;
+// Trabajo dado de baja a propósito (ej. una copia que se desactivó): se marca con expected_interval_hours = 87600
+// en su última corrida. No alerta más, cierra su ticket y conserva el historial.
+const JOB_OFF_INTERVAL_H = 87600;
 // Nombre que usan todos los servidores Linux (backup.sh): el mismo nombre en otro servicio no es el mismo trabajo
 const JOB_GENERIC = /^Resumen diario\b/i;
 const JOB_KEY = /^backup-job:([0-9a-f-]{36}):(.+)$/;
@@ -254,6 +257,7 @@ async function backupJobAlerts(active: any[], openKeys: Set<string>): Promise<Al
     const s = byId.get(r.service_id);
     if (!s || s.backup_max_age_hours === 0 || JOB_SKIP.test(r.job_name)) continue;
     const jobKey = `backup-job:${s.id}:${r.job_name}`;
+    if (Number(r.expected_h) >= JOB_OFF_INTERVAL_H) { jobGone.set(jobKey, `el trabajo "${r.job_name}" se dio de baja`); continue; }
     const age = hoursSince(r.last_at);
     // Con ticket abierto no se da por retirado: un trabajo parado dos semanas sigue siendo un problema
     if (age > JOB_RETIRED_DAYS * 24 && !openKeys.has(jobKey)) continue;
