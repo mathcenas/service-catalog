@@ -991,7 +991,7 @@ export function BackupStatus({ services, backups, kopiaDest = {} }: { services: 
           // Jobs viejos (renombrados o dados de baja) no se muestran como vencidos
           const newestRun = svcBackups.find(b => !isOfflineBackup(b.job_name))?.backed_up_at ?? '';
           const jobs = [...byJob.entries()]
-            .filter(([, entries]) => !isRetiredJob(entries[0].backed_up_at, newestRun))
+            .filter(([, entries]) => !isRetiredJob(entries[0].backed_up_at, newestRun, entries[0].expected_interval_hours))
             .sort((a, b) => b[1][0].backed_up_at.localeCompare(a[1][0].backed_up_at));
           const multiJob = jobs.length > 1;
           if (jobs.length === 0) return null;
