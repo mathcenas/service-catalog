@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { CheckCircle2, XCircle, MinusCircle, Clock, ShieldCheck, ShieldAlert, RefreshCw, Router as RouterIcon } from 'lucide-react';
 import { supabase, Service, Client } from '../lib/supabase';
+import { RouterTraffic } from './RouterTraffic';
 import { evaluateBaseline, baselineScore, openPorts, netwatchDown, type RouterSecurity, type BaselineCheck } from '../lib/routerBaseline';
 
 // Estado de cada MikroTik contra el estándar Cenas (mk-baseline.rsc), con lo que manda
@@ -148,6 +149,8 @@ export function RouterSecurityView({ services, clients }: { services: Service[];
                   )}
                 </>
               )}
+
+              <RouterTraffic serviceId={svc.id} />
             </div>
           );
         })}
