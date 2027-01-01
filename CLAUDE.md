@@ -16,7 +16,7 @@ Portal de gestión de clientes de Cenas IT (ISO/IEC 20000): React 18 + Vite + Ta
 
 No hay suite de tests. Según lo que se toque:
 
-- **Web:** `npm run build` y `npm run typecheck`. Al 24/12/2026 hay 17 errores de tipos y unos 300 avisos de `npm run lint` viejos: no sumar nuevos.
+- **Web:** `npm run build` y `npm run typecheck`. Al 1/1/2027 hay 15 errores de tipos y unos 300 avisos de `npm run lint` viejos: no sumar nuevos.
 - **PowerShell:** revisar la sintaxis con el parser y probar la función cambiada con datos parecidos a los reales (`pwsh` en Linux alcanza).
 - **Funciones con lógica** (sobre todo `sync-alert-tickets`): simular los casos en memoria antes de publicar.
 

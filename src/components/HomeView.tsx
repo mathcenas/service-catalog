@@ -18,6 +18,7 @@ type Props = {
   services: Service[]; clients: Client[]; showTickets?: boolean;
   onOpenService: (serviceId: string, view: 'cards' | 'backups') => void;
   onOpenClient: (clientId: string) => void;
+  onOpenWork: (roadmapId: string) => void;
   onNavigate: (tab: 'telemetry' | 'roadmap' | 'services') => void;
 };
 
@@ -25,7 +26,7 @@ const DOT: Record<SummaryStatus, string> = { bad: 'bg-red-600', warn: 'bg-amber-
 const HB_COLS = 'id, service_id, source, status, received_at';
 const dayMonth = (iso: string) => new Date(`${iso.slice(0, 10)}T12:00:00`).toLocaleDateString('es-UY', { day: 'numeric', month: 'short' }).replace('.', '');
 
-export function HomeView({ services, clients, showTickets = false, onOpenService, onOpenClient, onNavigate }: Props) {
+export function HomeView({ services, clients, showTickets = false, onOpenService, onOpenClient, onOpenWork, onNavigate }: Props) {
   const [data, setData] = useState<Data | null>(null);
   const [failed, setFailed] = useState(false);
   const [ticketsOpen, setTicketsOpen] = useState(showTickets);
@@ -141,7 +142,7 @@ export function HomeView({ services, clients, showTickets = false, onOpenService
               <ul className="divide-y divide-slate-100">
                 {upcoming.slice(0, 5).map(u => (
                   <li key={u.id}>
-                    <button type="button" onClick={() => onNavigate(u.tab)} className="block w-full px-5 py-2.5 text-left hover:bg-slate-50">
+                    <button type="button" onClick={() => (u.tab === 'roadmap' ? onOpenWork(u.id) : onNavigate(u.tab))} className="block w-full px-5 py-2.5 text-left hover:bg-slate-50">
                       <span className="flex items-baseline justify-between gap-3">
                         <span className="line-clamp-2 text-sm text-slate-900">{u.title}</span>
                         {u.date && <span className="shrink-0 text-[13px] text-slate-500">{dayMonth(u.date)}</span>}
