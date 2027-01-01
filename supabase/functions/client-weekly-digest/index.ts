@@ -5,6 +5,7 @@ import { clientShareUrl } from "../_shared/shareLink.ts";
 import { REPLY_TO } from "../_shared/replyTo.ts";
 import { fetchHealth, fmtDay } from "../_shared/hardwareWeek.ts";
 import { callerAuth } from "../_shared/callerAuth.ts";
+import { monthlyEmail, previousMonth } from "../_shared/monthlyEmail.ts";
 
 // POST body options:
 //   { preview: true, client_id: "uuid", frequency?: "daily"|"weekly"|"monthly" }
@@ -17,6 +18,54 @@ const cors = {
   "Access-Control-Allow-Methods": "POST, OPTIONS",
   "Access-Control-Allow-Headers": "Content-Type, Authorization",
 };
+
+/** Datos del resumen mensual: solo lo que el cliente ya puede ver en su portal. */
+async function buildMonthly(supabase: any, client: any, serviceList: any[], portalUrl: string | null) {
+  const now = new Date();
+  const { start, end } = previousMonth(now);
+  const nameOf = (s: any) => s.business_name || s.name;
+  const backed = serviceList.filter((s: any) => s.last_backup_at && s.backup_max_age_hours !== 0);
+  const monitored = serviceList.filter((s: any) => s.telemetry_enabled === true);
+  const today = now.toISOString().slice(0, 10);
+  const in30d = new Date(now.getTime() + 30 * 86_400_000).toISOString().slice(0, 10);
+
+  // Copias buenas de cada servicio, de a 1000 (un cliente puede pasar esa cantidad en un mes)
+  const goodOf = async (id: string) => {
+    const out: string[] = [];
+    for (let from = 0; from < 10000; from += 1000) {
+      const { data } = await supabase.from("service_backups").select("backed_up_at").eq("service_id", id)
+        .in("status", ["success", "warning"]).gte("backed_up_at", new Date(start.getTime() - 10 * 86_400_000).toISOString())
+        .order("backed_up_at", { ascending: false }).range(from, from + 999);
+      out.push(...(data ?? []).map((b: any) => b.backed_up_at));
+      if (!data || data.length < 1000) break;
+    }
+    return out;
+  };
+  const online = async (id: string) => {
+    const { data } = await supabase.from("service_heartbeats").select("received_at").eq("service_id", id)
+      .in("source", ["system-health", "mikrotik", "mk-network", "smb-check"])
+      .gte("received_at", new Date(now.getTime() - 3 * 3_600_000).toISOString()).limit(1);
+    return !!data?.length;
+  };
+  const [good, up, { data: road }, { data: lics }] = await Promise.all([
+    Promise.all(backed.map((s: any) => goodOf(s.id))),
+    Promise.all(monitored.map((s: any) => online(s.id))),
+    supabase.from("roadmap_items").select("title, status, category, notified_at, updated_at").eq("client_id", client.id).eq("is_public", true),
+    supabase.from("client_licenses").select("software_name, expiration_date").eq("client_id", client.id)
+      .gte("expiration_date", today).lte("expiration_date", in30d).order("expiration_date"),
+  ]);
+  const recent = new Date(now.getTime() - 90 * 86_400_000).toISOString();
+  return monthlyEmail({
+    company: client.company_name, monthStart: start, monthEnd: end, now, portalUrl,
+    backups: backed.map((s: any, i: number) => ({ name: nameOf(s), maxAgeHours: s.backup_max_age_hours ?? null, good: good[i] })),
+    devices: { total: monitored.length, online: up.filter(Boolean).length },
+    finished: (road ?? []).filter((r: any) => r.status === "Released" && r.updated_at >= start.toISOString() && r.updated_at < end.toISOString()).map((r: any) => r.title),
+    // Problemas ya avisados en los últimos 90 días y todavía abiertos
+    open: (road ?? []).filter((r: any) => r.category === "problem" && r.status !== "Released" && r.notified_at && r.notified_at >= recent)
+      .sort((a: any, b: any) => b.notified_at.localeCompare(a.notified_at)).map((r: any) => ({ title: r.title, since: r.notified_at })),
+    expiring: (lics ?? []).map((l: any) => ({ name: l.software_name, date: l.expiration_date.slice(0, 10) })),
+  });
+}
 
 Deno.serve(async (req: Request) => {
   if (req.method === "OPTIONS") return new Response(null, { status: 200, headers: cors });
@@ -119,7 +168,7 @@ Deno.serve(async (req: Request) => {
     // Services for this client
     const { data: services } = await supabase
       .from("services")
-      .select("id, name, business_name, client_id, last_backup_at, last_restore_test_at, next_renewal_date, billing_cycle, status, uptime_badge_url, backup_max_age_hours")
+      .select("id, name, business_name, client_id, last_backup_at, last_restore_test_at, next_renewal_date, billing_cycle, status, uptime_badge_url, backup_max_age_hours, telemetry_enabled")
       .eq("client_id", client.id)
       .eq("status", "Active");
 
@@ -336,9 +385,9 @@ Deno.serve(async (req: Request) => {
         </tr>`;
       }).join('');
 
-    const buildHtml = (frequency: "daily" | "weekly" | "monthly") => {
+    const buildHtml = (frequency: "daily" | "weekly") => {
       const isDaily = frequency === "daily";
-      const label   = isDaily ? 'Resumen Diario' : frequency === "monthly" ? 'Resumen Mensual' : 'Resumen Semanal';
+      const label   = isDaily ? 'Resumen Diario' : 'Resumen Semanal';
       const bRows   = isDaily ? backupRows24h : backupRows;
       const bLabel  = isDaily ? 'Backups — últimas 24h' : 'Backups — últimos 7 días';
       const bEmpty  = isDaily ? 'Sin backups en las últimas 24h.' : 'Sin servicios con backup monitoreado esta semana.';
@@ -369,13 +418,14 @@ Deno.serve(async (req: Request) => {
 
     if (previewMode) {
       const freq = previewFreq ?? (hasDailyContact ? "daily" : "weekly");
-      const html = buildHtml(freq);
+      const monthly = freq === "monthly" ? await buildMonthly(supabase, client, serviceList, portalUrl) : null;
+      const html = monthly?.html ?? buildHtml(freq);
       const groupKey = freq === "daily" ? "all" : freq;
       const recipients = clientContacts.filter(c => c.digest_frequency === groupKey).map(c => ({ name: c.name, email: c.email }));
-      const subjLabel = freq === "daily" ? "Resumen diario" : freq === "monthly" ? "Resumen mensual" : "Resumen semanal";
+      const subjLabel = freq === "daily" ? "Resumen diario" : "Resumen semanal";
       return new Response(JSON.stringify({
         html, client_name: client.company_name, frequency: freq, recipients,
-        subject: `${subjLabel} — ${client.company_name} — ${dateLabel}`,
+        subject: monthly?.subject ?? `${subjLabel} — ${client.company_name} — ${dateLabel}`,
       }), {
         status: 200,
         headers: { ...cors, "Content-Type": "application/json" },
@@ -391,10 +441,10 @@ Deno.serve(async (req: Request) => {
       if (frequency === "weekly"  && !isMonday      && !targetClientId) continue;
       if (frequency === "monthly" && !isFirstMonday && !targetClientId) continue;
 
-      const buildFreq = frequency === "all" ? "daily" : frequency;
-      const html      = buildHtml(buildFreq);
-      const label       = frequency === "all" ? "Resumen diario" : frequency === "monthly" ? "Resumen mensual" : "Resumen semanal";
-      const subject     = `${label} — ${client.company_name} — ${dateLabel}`;
+      const monthly   = frequency === "monthly" ? await buildMonthly(supabase, client, serviceList, portalUrl) : null;
+      const html      = monthly?.html ?? buildHtml(frequency === "all" ? "daily" : frequency);
+      const label       = frequency === "all" ? "Resumen diario" : "Resumen semanal";
+      const subject     = monthly?.subject ?? `${label} — ${client.company_name} — ${dateLabel}`;
       // Un correo por persona, cada uno con su registro (píxel + número de Resend): así la entrega, la
       // apertura y los clics quedan a nombre de quien corresponde y los contactos no se ven entre sí.
       const people = [...new Map(group.map(c => [c.email.trim().toLowerCase(), c.email.trim()])).values()].filter(Boolean);
