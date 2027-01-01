@@ -1,6 +1,6 @@
 // Página "Referencias" del portal del cliente: qué significa cada estado y qué hacer.
 // Los umbrales tienen que coincidir con scripts/windows/system-health.ps1,
-// scripts/linux/system-health.sh y los medidores de SharePage.
+// scripts/linux/system-health.sh y los medidores de DeviceDetail.tsx.
 
 type Tone = 'ok' | 'warning' | 'error' | 'muted';
 
@@ -79,7 +79,7 @@ export function ReferencesSection({ companyName }: { companyName?: string }) {
           todo={`Nada urgente. ${us} lo revisa y, si hace falta coordinar algo (liberar espacio, reiniciar), te escribimos.`} />
         <Row pill={<Pill tone="error">Crítico</Pill>}
           what="Un valor pasó el umbral crítico o un disco reporta una falla. Puede afectar el trabajo si no se atiende."
-          todo={`${us} ya está al tanto y actúa. Si notás lentitud o errores, avisanos desde Support.`} />
+          todo={`${us} ya está al tanto y actúa. Si notás lentitud o errores, avisanos desde “Pedir soporte”.`} />
         <Row pill={<Pill tone="muted">Desactualizado</Pill>}
           what="El equipo no reporta hace más de 25 horas. Suele ser una PC apagada o un corte de internet."
           todo="Si el equipo debería estar prendido, avisanos." />

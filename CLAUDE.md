@@ -37,6 +37,7 @@ No hay suite de tests. Según lo que se toque:
 
 ## Qué puede ver el cliente
 
+- Breve: el inicio del portal y el mensual dicen el estado en una frase, lo que está en curso y lo terminado. Nada de listas de trabajos de respaldo ni nombres técnicos; el detalle va plegado.
 - Solo datos 100 % confirmados. Lo deducido (IPs, nombres de equipos de red, usuarios de sesión) queda en el panel interno.
 - El portal lee con la clave `anon`, columna por columna. Una columna nueva se agrega en `supabase/functions/_shared/shareColumns.ts` **y** en un `GRANT SELECT` de una migración.
 - El `payload` de `service_heartbeats` lo puede leer el portal del cliente. Lo interno va en una tabla propia sin permisos para `anon` (ejemplos: `published_services`, los dominios que publica cada servidor; `tailscale_peers`, los equipos que ve por Tailscale, que pueden ser de otros clientes).

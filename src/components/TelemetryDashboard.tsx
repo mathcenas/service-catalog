@@ -9,7 +9,8 @@ import { ScriptUpdatesView } from './ScriptUpdatesView';
 import { RouterSecurityView } from './RouterSecurityView';
 import { IngestRejectsView } from './IngestRejectsView';
 import { AclReviewSendModal } from './AclReviewSendModal';
-import { BackupStatus, ShareClientContext } from '../pages/SharePage';
+import { BackupStatus } from './share/BackupStatus';
+import { ShareClientContext } from './share/shareClient';
 import { groupLabelOf } from '../lib/backupGroups';
 import { agoEs, backupWeek, buildAttention, buildRows, failedWithoutTicket, latestByServiceSource, needsAttention, normStatus, servicesToBackfill, type AttentionItem, type BackupLite, type EquipmentRow, type OpenTicket } from '../lib/telemetryRows';
 import { ClientPicker } from './telemetry/ClientPicker';
@@ -1680,8 +1681,8 @@ function ClientBackupSummary({ services }: { services: Service[] }) {
   if (!rows) return <div className="text-sm text-gray-400 px-1">Cargando el resumen…</div>;
   if (!rows.length) return null;
   return (
-    <div className="rounded-xl bg-[#0B192C] p-4">
-      <p className="text-xs text-slate-400 mb-3">Así lo ve el cliente en su portal (agrupado según backup_groups de cada servicio).</p>
+    <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white">
+      <p className="border-b border-slate-100 px-5 py-3 text-xs text-slate-500">Así lo ve el cliente en su portal: un renglón por servicio.</p>
       <ShareClientContext.Provider value={supabase}>
         <BackupStatus services={services.filter(s => s.status === 'Active')} backups={rows} />
       </ShareClientContext.Provider>
