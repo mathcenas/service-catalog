@@ -51,6 +51,7 @@ No hay suite de tests. Según lo que se toque:
 - Copia que se desactiva a propósito: poner `expected_interval_hours = 87600` en su última corrida. No alerta más, cierra su ticket, no se ve en el portal del cliente y conserva el historial.
 - `sync-alert-tickets` corre cada hora y cierra después de 2 chequeos sin alerta.
 - Un ticket automático carga 1 h **solo** si la copia buena se corrió a mano (`run_mode = 'manual'`), una sola vez por cliente en 3 h. Todo lo demás cierra sin horas.
+- rsnapshot rota moviendo carpetas: con una sola semanal guardada, el día 1 `weekly.0` pasa a ser `monthly.0` y falta hasta el lunes. No es una falla.
 - Kopia: hasta 10 archivos sin leer es advertencia, no falla (hasta 9 en los avisos directos: Kopia lista 10 como mucho y ahí pueden ser más).
 - TaskTracker es otro repo. Su API permite crear, cerrar, reabrir, anotar y unificar; no permite bajar horas ni borrar.
 
