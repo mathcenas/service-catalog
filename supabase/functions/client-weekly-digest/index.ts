@@ -103,7 +103,7 @@ Deno.serve(async (req: Request) => {
   const since7d  = new Date(Date.now() - 7 * 86400000).toISOString();
   const since24h = new Date(Date.now() - 86400000).toISOString();
   const in60d    = new Date(Date.now() + 60 * 86400000).toISOString().slice(0, 10);
-  let sent = 0;
+  let sent = 0, failed = 0;
 
   for (const client of targetClients) {
     // User settings (for company name / logo)
@@ -395,30 +395,47 @@ Deno.serve(async (req: Request) => {
       const html      = buildHtml(buildFreq);
       const label       = frequency === "all" ? "Resumen diario" : frequency === "monthly" ? "Resumen mensual" : "Resumen semanal";
       const subject     = `${label} — ${client.company_name} — ${dateLabel}`;
-      const toEmails    = group.map(c => c.email);
-      const trackingId  = crypto.randomUUID();
-      const pixelUrl    = `${supabaseUrl}/functions/v1/track-open?t=${trackingId}`;
+      // Un correo por persona, cada uno con su registro (píxel + número de Resend): así la entrega, la
+      // apertura y los clics quedan a nombre de quien corresponde y los contactos no se ven entre sí.
+      const people = [...new Map(group.map(c => [c.email.trim().toLowerCase(), c.email.trim()])).values()].filter(Boolean);
+      const mails  = people.map(email => ({ email, trackingId: crypto.randomUUID() }));
+      if (mails.length === 0) continue;
 
-      await supabase.from("email_opens").insert({
+      await supabase.from("email_opens").insert(mails.map(m => ({
         user_id:      userId || client.user_id,
         client_id:    client.id,
-        client_email: toEmails[0],
-        tracking_id:  trackingId,
+        client_email: m.email,
+        tracking_id:  m.trackingId,
         email_type:   frequency === "all" ? "digest_daily" : `digest_${frequency}`,
         subject,
-      });
+      })));
 
-      const htmlWithPixel = html + `<img src="${pixelUrl}" width="1" height="1" alt="" style="border:0;" />`;
-
-      await fetch("https://api.resend.com/emails", {
+      const res = await fetch("https://api.resend.com/emails/batch", {
         method: "POST",
         headers: { Authorization: `Bearer ${RESEND_API_KEY}`, "Content-Type": "application/json" },
-        body: JSON.stringify({ from: FROM_EMAIL, reply_to: REPLY_TO, to: toEmails, subject, html: htmlWithPixel }),
+        body: JSON.stringify(mails.map(m => ({
+          from: FROM_EMAIL, reply_to: REPLY_TO, to: [m.email], subject,
+          html: html + `<img src="${supabaseUrl}/functions/v1/track-open?t=${m.trackingId}" width="1" height="1" alt="" style="border:0;" />`,
+        }))),
       });
+      if (!res.ok) {
+        // No salió: que no quede en el historial como enviado
+        console.error("[client-weekly-digest] Resend:", res.status, (await res.text().catch(() => "")).slice(0, 300));
+        await supabase.from("email_opens").delete().in("tracking_id", mails.map(m => m.trackingId));
+        failed += mails.length;
+        continue;
+      }
+      const ids = (await res.json().catch(() => null))?.data;
+      await Promise.all(mails.map((m, n) => ids?.[n]?.id
+        ? supabase.from("email_opens").update({ resend_email_id: ids[n].id }).eq("tracking_id", m.trackingId)
+        : Promise.resolve()));
 
-      sent++;
+      sent += mails.length;
     }
   }
 
-  return new Response(JSON.stringify({ sent }), { status: 200, headers: cors });
+  if (failed > 0 && sent === 0) {
+    return new Response(JSON.stringify({ sent, failed, error: "Resend rechazó el envío" }), { status: 502, headers: cors });
+  }
+  return new Response(JSON.stringify({ sent, failed }), { status: 200, headers: cors });
 });
