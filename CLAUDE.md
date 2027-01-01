@@ -46,7 +46,7 @@ No hay suite de tests. Según lo que se toque:
 ## Respaldos y tickets
 
 - `backed_up_at` es cuándo corrió la copia; `created_at`, cuándo llegó el reporte. Las alertas usan `backed_up_at`.
-- `ingest-backup` ignora repetidos (mismo servicio, trabajo y hora). Si un reporte "no llega", ver primero si está cargado en otro servicio.
+- `ingest-backup` ignora repetidos (mismo servicio, trabajo y hora). Si un reporte "no llega", ver primero Telemetría → Envíos (`ingest_rejects`: rechazados y repetidos) y si está cargado en otro servicio.
 - Cada trabajo tiene su alerta: que uno ande bien no cierra ni tapa la del otro. El nombre del trabajo no lleva cantidades ni fechas, porque cada nombre distinto es un trabajo nuevo.
 - Copia que se desactiva a propósito: poner `expected_interval_hours = 87600` en su última corrida. No alerta más, cierra su ticket, no se ve en el portal del cliente y conserva el historial.
 - `sync-alert-tickets` corre cada hora y cierra después de 2 chequeos sin alerta.

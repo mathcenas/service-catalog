@@ -1,5 +1,5 @@
 import { useEffect, useState, useMemo, Fragment } from 'react';
-import { Activity, AlertTriangle, CheckCircle2, Clock, RefreshCw, Search, Trash2, HardDrive, Wifi, Monitor, Server, LayoutGrid, List, Users, Download, ChevronRight, ChevronDown, TrendingUp, Globe, Network, MonitorSmartphone, Lock, X, Loader2 } from 'lucide-react';
+import { Activity, AlertTriangle, CheckCircle2, Clock, RefreshCw, Search, Trash2, HardDrive, Wifi, Monitor, Server, LayoutGrid, List, Users, Download, ChevronRight, ChevronDown, TrendingUp, Globe, Network, MonitorSmartphone, Lock, X, Loader2, Inbox } from 'lucide-react';
 import { supabase, Service, Client, ServiceHeartbeat } from '../lib/supabase';
 import { ServiceMetricsModal } from './ServiceMetricsModal';
 import { BackupMetricsModal } from './BackupMetricsModal';
@@ -7,6 +7,7 @@ import { BRAND, pdfHeader, pdfSection, openPrintWindow } from '../lib/pdfBrand';
 import { WifiClientsView } from './WifiClientsView';
 import { ScriptUpdatesView } from './ScriptUpdatesView';
 import { RouterSecurityView } from './RouterSecurityView';
+import { IngestRejectsView } from './IngestRejectsView';
 import { AclReviewSendModal } from './AclReviewSendModal';
 import { BackupStatus, ShareClientContext } from '../pages/SharePage';
 import { groupLabelOf } from '../lib/backupGroups';
@@ -379,7 +380,7 @@ export function TelemetryDashboard({ services, clients, focus }: Props) {
   const [statusFilter, setStatusFilter] = useState<'all' | 'ok' | 'warning' | 'error' | 'stale' | 'no-data'>('all');
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [showAllBackups, setShowAllBackups] = useState(false);
-  const [viewMode, setViewMode] = useState<'cards' | 'log' | 'backups' | 'acl' | 'sessions' | 'wifi' | 'routers' | 'updates'>('cards');
+  const [viewMode, setViewMode] = useState<'cards' | 'log' | 'backups' | 'acl' | 'sessions' | 'wifi' | 'routers' | 'updates' | 'rejects'>('cards');
   const [logoUrl, setLogoUrl] = useState<string | null>(null);
   const [liveDevices, setLiveDevices] = useState<Record<string, SoftwareImport[]>>({});
   useEffect(() => {
@@ -822,6 +823,10 @@ export function TelemetryDashboard({ services, clients, focus }: Props) {
               className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium transition-colors ${viewMode === 'updates' ? 'bg-white text-blue-600 shadow-sm' : 'text-gray-500 hover:text-gray-700'}`}>
               <Download className="w-3.5 h-3.5" /> Actualizaciones
             </button>
+            <button onClick={() => setViewMode('rejects')}
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium transition-colors ${viewMode === 'rejects' ? 'bg-white text-blue-600 shadow-sm' : 'text-gray-500 hover:text-gray-700'}`}>
+              <Inbox className="w-3.5 h-3.5" /> Envíos
+            </button>
           </div>
         </div>
       </div>
@@ -949,7 +954,7 @@ export function TelemetryDashboard({ services, clients, focus }: Props) {
             })}
           </div>
         )
-      ) : viewMode === 'backups' || viewMode === 'acl' || viewMode === 'sessions' || viewMode === 'wifi' || viewMode === 'routers' || viewMode === 'updates' ? null : (
+      ) : viewMode === 'backups' || viewMode === 'acl' || viewMode === 'sessions' || viewMode === 'wifi' || viewMode === 'routers' || viewMode === 'updates' || viewMode === 'rejects' ? null : (
         /* ── LOG VIEW ── */
         filteredLog.length === 0 ? (
           <div className="bg-white rounded-xl border border-gray-200 p-12 text-center">
@@ -1253,6 +1258,7 @@ export function TelemetryDashboard({ services, clients, focus }: Props) {
       {viewMode === 'wifi' && <WifiClientsView services={services} clients={clients} logoUrl={logoUrl} />}
       {viewMode === 'routers' && <RouterSecurityView services={services} clients={clients} />}
       {viewMode === 'updates' && <ScriptUpdatesView services={services} clients={clients} />}
+      {viewMode === 'rejects' && <IngestRejectsView services={services} clients={clients} />}
 
       {/* Sesiones activas SMB / RDP */}
       {viewMode === 'sessions' && (() => {
