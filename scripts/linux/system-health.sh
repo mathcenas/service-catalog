@@ -12,7 +12,7 @@
 # Version: 1.6.0
 # =============================================================
 
-SCRIPT_VERSION="1.16.1"
+SCRIPT_VERSION="1.16.2"
 
 # ---------- Verificación de dependencias ----------
 if ! command -v jq >/dev/null 2>&1; then
@@ -94,7 +94,8 @@ export LC_ALL=C LANG=C
 
 # ---------- Hardware info (static) ----------
 CPU_MODEL=$(grep -m1 "model name" /proc/cpuinfo 2>/dev/null | awk -F': ' '{print $2}' | xargs)
-CPU_CORES=$(nproc --all 2>/dev/null || nproc)
+# "nproc --all" cuenta los que el hipervisor podría agregar (UpCloud: 128 en un VPS de 2)
+CPU_CORES=$(nproc)
 RAM_TOTAL_B=$(awk '/^MemTotal:/ {print $2 * 1024}' /proc/meminfo 2>/dev/null)
 RAM_TOTAL_GB=$(awk -v r="${RAM_TOTAL_B:-0}" 'BEGIN { printf "%.1f", r / 1073741824 }')
 OS_NAME=$(. /etc/os-release 2>/dev/null && echo "${PRETTY_NAME:-}" || lsb_release -d 2>/dev/null | awk -F': ' '{print $2}' | xargs || echo "")

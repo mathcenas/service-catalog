@@ -108,6 +108,8 @@ El portal actualiza solo la IP pública, la IP LAN, el modelo, la versión de Ro
 | 1.3.2 | Detecta bien la regla `drop … in-interface-list=!LAN` (antes daba falso aviso de firewall abierto en algunas versiones) |
 | 1.3.3 | La detección de esa regla lee la regla entera (RouterOS 7.25 no la encontraba por campo) |
 | 1.4.4 | La regla que descarta solo las conexiones nuevas desde la WAN (`connection-state=new`) cuenta como firewall cerrado; la protección contra fuerza bruta de PPTP se detecta leyendo la regla entera |
+| 1.5.0 | Velocidad con la que negocia cada puerto físico |
+| 1.6.0 | **Tráfico** acumulado de cada WAN y de cada túnel IPsec (WireGuard ya lo mandaba). El consumo se ve en **Telemetría → Routers → Ver consumo**. No mide por usuario. Corrige el estado de los peers IPsec cargados por nombre DDNS |
 
 **Actualizar el script** sin perder la configuración: abrí el script en el router, copiá tus cuatro valores
 (`serviceId`, `ingestSecret`, `supabaseUrl`, `supabaseAnon`), pegá la versión nueva entera y volvé a poner esos valores.

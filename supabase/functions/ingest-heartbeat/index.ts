@@ -1,5 +1,6 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "npm:@supabase/supabase-js@2";
+import { logReject } from "../_shared/ingestLog.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "https://servicios.cenas-support.com",
@@ -21,18 +22,26 @@ Deno.serve(async (req: Request) => {
       });
     }
 
+    const body = await req.json().catch(() => null);
+    if (!body || typeof body !== "object") {
+      await logReject(req, "ingest-heartbeat", "bad_json");
+      return new Response(JSON.stringify({ error: "Invalid JSON" }), { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } });
+    }
+    const { service_id, source, payload, status, message } = body;
+    const reject = (reason: Parameters<typeof logReject>[2], detail?: string) =>
+      logReject(req, "ingest-heartbeat", reason, { serviceId: service_id, source, detail });
+
     const ingestSecret = req.headers.get("X-Ingest-Secret");
     if (!ingestSecret) {
+      await reject("no_secret");
       return new Response(
         JSON.stringify({ error: "Missing X-Ingest-Secret header" }),
         { status: 401, headers: { ...corsHeaders, "Content-Type": "application/json" } }
       );
     }
 
-    const body = await req.json();
-    const { service_id, source, payload, status, message } = body;
-
     if (!service_id) {
+      await reject("bad_data", "Falta el service_id");
       return new Response(
         JSON.stringify({ error: "service_id is required" }),
         {
@@ -54,6 +63,7 @@ Deno.serve(async (req: Request) => {
       .maybeSingle();
 
     if (svcErr || !service) {
+      await reject("unknown_service");
       return new Response(
         JSON.stringify({ error: "Service not found" }),
         {
@@ -64,6 +74,7 @@ Deno.serve(async (req: Request) => {
     }
 
     if (!service.ingest_secret || service.ingest_secret !== ingestSecret) {
+      await reject("bad_secret", service.ingest_secret ? "" : "El servicio todavía no tiene secreto generado");
       return new Response(
         JSON.stringify({ error: "Invalid secret" }),
         { status: 401, headers: { ...corsHeaders, "Content-Type": "application/json" } }
@@ -295,6 +306,7 @@ Deno.serve(async (req: Request) => {
     }
 
     if (insertErr) {
+      await reject("db_error", insertErr.message);
       return new Response(
         JSON.stringify({ error: insertErr.message }),
         {

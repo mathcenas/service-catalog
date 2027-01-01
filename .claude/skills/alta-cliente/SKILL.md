@@ -46,6 +46,8 @@ Generá los archivos de configuración ya completos con los IDs y secrets del pa
 
 Etiquetarlo `tag:<cliente>-srv` o `tag:<cliente>-nube` y desactivarle el vencimiento de la clave. La regla y el bloque para un cliente nuevo: `docs/tailscale-etiquetas.md`.
 
+Si está en UpCloud, en el mismo momento se carga su firewall (sección "Firewall del proveedor" de ese documento) y se deja una nota interna en el servicio (`critical_notes`) con los puertos que usa y desde dónde.
+
 ### Nombres de los jobs de backup (cadencia)
 El panel calcula "vencido" **por job** y saca la cadencia del **nombre del job** (`backupSchedule.ts` / `backupGroups.ts`). Convención: **arrancar el nombre con la frecuencia** — `Diario - …`, `Semanal - …`, `Mensual - …`, `Anual - …`, `Cada hora - …`, o `Clon`/`Sync` para un clonado (no es respaldo: no lleva frecuencia). Al inicio porque:
 - Para el **vencimiento**, la palabra vale en cualquier parte del nombre.

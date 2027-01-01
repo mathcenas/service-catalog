@@ -29,7 +29,7 @@
 # Uso: rsnapshot-report.sh [intervalo]     (por defecto daily; también weekly, monthly…)
 #      RSNAP_DRY_RUN=1 rsnapshot-report.sh  → muestra lo que reportaría, sin mandar nada
 # =============================================================
-SCRIPT_VERSION="1.3.1"
+SCRIPT_VERSION="1.3.2"
 
 INTERVAL="${1:-daily}"
 CONF_DIR="${RSNAP_CONF_DIR:-/var/lib/openmediavault/rsnapshot.d}"
@@ -37,7 +37,8 @@ REPORTER="${RSNAP_REPORTER:-/usr/local/bin/report-backup.sh}"
 DEFAULT_LOG="/var/log/rsnapshot.log"
 
 case "$INTERVAL" in
-  hourly) EVERY_H=1 ;; daily) EVERY_H=24 ;; weekly) EVERY_H=168 ;; monthly) EVERY_H=720 ;; yearly) EVERY_H=8760 ;;
+  hourly) EVERY_H=1; NEXT=daily ;; daily) EVERY_H=24; NEXT=weekly ;; weekly) EVERY_H=168; NEXT=monthly ;;
+  monthly) EVERY_H=720; NEXT=yearly ;; yearly) EVERY_H=8760; NEXT="" ;;
   *) echo "Intervalo desconocido: $INTERVAL"; exit 1 ;;
 esac
 LABEL="${INTERVAL^}"
@@ -102,6 +103,18 @@ for conf in "${CONFS[@]}"; do
       code=2; note="terminó con advertencias"
     elif [[ -n "$last_end" ]]; then
       code=1; note="terminó con error (ver $log)"
+    fi
+  fi
+
+  # Si se guarda una sola semanal, el día 1 rsnapshot la mueve a monthly.0 (no copia de nuevo) y weekly.0
+  # falta hasta el lunes: no es una falla y esa copia ya se informó. Si la siguiente tampoco es reciente,
+  # o el log dice que la última corrida dio error o no terminó, sigue de largo y se informa como falla.
+  if [[ -n "$NEXT" && ! -d "$snap" && -d "$root/$NEXT.0" &&
+        ( -z "$note" || "$note" == "terminó con advertencias" || "$note" == "sin registro"* ) ]]; then
+    next_age=$(( ( $(date +%s) - $(stat -c %Y "$root/$NEXT.0") ) / 3600 ))
+    if (( next_age <= EVERY_H * 2 + 48 )); then
+      echo "[rsnapshot-report] $job: pasó a ser $NEXT.0 (copia de hace $next_age h), no se informa hasta la próxima"
+      continue
     fi
   fi
 

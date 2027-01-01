@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback, lazy, Suspense } from 'react';
 import type { ComponentProps } from 'react';
-import { Users, Server, DollarSign, Plus, LogOut, Upload, FolderOpen, CreditCard, Rocket, FileText, Activity, Database, Settings, Clock, CheckCircle2, AlertTriangle, Wrench, XCircle, Globe, MonitorSmartphone, Mail, Menu, X, Network, Bell, ShieldAlert, WifiOff, HardDrive, BookOpen, CalendarDays, Flag } from 'lucide-react';
+import { Users, Server, DollarSign, Plus, LogOut, Upload, FolderOpen, CreditCard, Rocket, FileText, Activity, Database, Settings, Clock, CheckCircle2, AlertTriangle, Wrench, XCircle, Globe, MonitorSmartphone, Mail, Menu, X, Network, Bell, ShieldAlert, WifiOff, HardDrive, BookOpen, CalendarDays, Flag, Search } from 'lucide-react';
 import { supabase, Client, Service, Project, ServiceType } from '../lib/supabase';
 import { backupMaxAgeHours } from '../lib/backupSchedule';
 import { useAuth } from '../contexts/AuthContext';
@@ -9,9 +9,12 @@ import { AlertTicketsPanel } from './AlertTicketsPanel';
 import { PortalHealthPanel } from './PortalHealthPanel';
 import { AddServiceModal } from './AddServiceModal';
 import { AddProjectModal } from './AddProjectModal';
+import type { Doc } from '../lib/portalSearch';
 
 // Each tab loads its own code when it is first opened.
 const ClientList = lazy(() => import('./ClientList').then(m => ({ default: m.ClientList })));
+const SearchPalette = lazy(() => import('./SearchPalette').then(m => ({ default: m.SearchPalette })));
+const EditServiceModal = lazy(() => import('./EditServiceModal').then(m => ({ default: m.EditServiceModal })));
 const ServiceList = lazy(() => import('./ServiceList').then(m => ({ default: m.ServiceList })));
 const ProjectList = lazy(() => import('./ProjectList').then(m => ({ default: m.ProjectList })));
 const ImportModal = lazy(() => import('./ImportModal').then(m => ({ default: m.ImportModal })));
@@ -104,6 +107,25 @@ export function Dashboard() {
   const [showImport, setShowImport] = useState(false);
   const [focusClientId, setFocusClientId] = useState<string | undefined>();
   const [telemetryFocus, setTelemetryFocus] = useState<TelemetryFocus | undefined>();
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [editingService, setEditingService] = useState<Service | null>(null);
+
+  // Ctrl+K (o Cmd+K) abre el buscador desde cualquier pestaña
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'k') { e.preventDefault(); setSearchOpen(true); }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+  const openResult = (d: Doc) => {
+    setSearchOpen(false); setSidebarOpen(false);
+    if (d.kind === 'servicio') setEditingService(services.find(s => s.id === d.serviceId) ?? null);
+    else if (d.kind === 'roadmap') setActiveTab('roadmap');
+    else if (d.kind === 'ticket') setActiveTab('dashboard');
+    else if (d.kind === 'cliente' || d.kind === 'contacto') { setFocusClientId(d.clientId ?? undefined); setActiveTab('clients'); }
+    else setActiveTab('network');
+  };
 
   useEffect(() => {
     supabase.from('user_settings').select('logo_url').maybeSingle()
@@ -223,6 +245,13 @@ export function Dashboard() {
           />
         </div>
       )}
+      <Suspense fallback={null}>
+        {searchOpen && <SearchPalette services={services} clients={clients} onClose={() => setSearchOpen(false)} onOpen={openResult} />}
+        {editingService && (
+          <EditServiceModal service={editingService} clients={clients} projects={projects} onClose={() => setEditingService(null)}
+            onSuccess={() => { setEditingService(null); fetchData(); }} />
+        )}
+      </Suspense>
       {/* Mobile overlay */}
       {sidebarOpen && (
         <div className="fixed inset-0 z-40 bg-black/40 md:hidden" onClick={() => setSidebarOpen(false)} />
@@ -240,6 +269,12 @@ export function Dashboard() {
           </button>
         </div>
 
+        <div className="px-2 pt-3">
+          <button onClick={() => setSearchOpen(true)} className="w-full flex items-center gap-2 px-3 py-2 rounded-lg border border-gray-200 text-sm text-gray-500 hover:border-gray-300 hover:text-gray-700">
+            <Search className="w-4 h-4 shrink-0" /> Buscar
+            <kbd className="ml-auto text-[11px] font-sans text-gray-400">Ctrl K</kbd>
+          </button>
+        </div>
         <nav className="flex-1 px-2 py-3 space-y-0.5 overflow-y-auto">
           {navItems.map(({ id, label, icon: Icon }) => (
             <button
@@ -290,6 +325,9 @@ export function Dashboard() {
           <span className="text-sm font-bold text-gray-900">
             {navItems.find(n => n.id === activeTab)?.label ?? 'Client Manager'}
           </span>
+          <button onClick={() => setSearchOpen(true)} aria-label="Buscar" className="ml-auto text-gray-500 hover:text-gray-700">
+            <Search className="w-5 h-5" />
+          </button>
         </div>
         <div className="max-w-6xl mx-auto px-4 py-6 md:px-6 md:py-8">
         <Suspense fallback={

@@ -1,5 +1,5 @@
 # ==============================================================
-# mk-network-report.rsc  v1.5.0
+# mk-network-report.rsc  v1.6.0
 # Manda al portal Cenas IT cómo está armada la red del router:
 #   - redes LAN, WAN e IP pública (PPPoE / DHCP / IP Cloud)
 #   - nombre DDNS de IP Cloud
@@ -17,6 +17,9 @@
 #   - velocidad de puertos (1.5.0): rate y estado del link de cada puerto físico (ethernet monitor).
 #     El portal marca los que negocian 100M/10M aunque la placa soporte gigabit (cable malo, equipo en
 #     puerto Fast Ethernet, adaptador USB lento, etc.)
+#   - tráfico (1.6.0): bytes recibidos y enviados por cada WAN y cada túnel IPsec (los de WireGuard ya
+#     se mandaban). Son contadores acumulados: el portal calcula el consumo con la diferencia entre
+#     reportes. No se mide por usuario
 # Si un túnel que este router debería mantener está caído, el reporte sale
 # en "failed" con el problema en "issues" y el portal abre un ticket.
 #
@@ -51,7 +54,7 @@
 :local wgDownMinutes 5
 # ─────────────────────────────────────────────────────────────
 
-:local scriptVersion "1.4.4"
+:local scriptVersion "1.6.0"
 :local issues [:toarray ""]
 
 # ── Redes (LAN / WAN) ─────────────────────────────────────────
@@ -72,6 +75,13 @@
   :local isDhcpWan ([:len [/ip/dhcp-client/find where interface=$iface]] > 0)
   :local entry {"interface"=$iface; "address"=$addr; "network"=($net . "/" . $pfx)}
   :if ($isPppoe || $isDhcpWan || !$isPrivate) do={
+    # Tráfico acumulado de la conexión a Internet (1.6.0). Si no se puede leer, no se manda.
+    :do {
+      :local wRx [/interface/get [/interface/find where name=$iface] rx-byte]
+      :local wTx [/interface/get [/interface/find where name=$iface] tx-byte]
+      :set ($entry->"rx_bytes") $wRx
+      :set ($entry->"tx_bytes") $wTx
+    } on-error={}
     :set ($wans->[:len $wans]) $entry
     :if (!$isPrivate && $publicIp = "") do={ :set publicIp $ip }
   } else={
@@ -173,23 +183,47 @@
   :local pAddr ""
   :do { :set pAddr [:tostr [/ip/ipsec/peer/get $p address]] } on-error={}
   :local pDis [/ip/ipsec/peer/get $p disabled]
+  # El peer puede estar cargado por nombre (DDNS) y active-peers muestra la IP: se resuelve para compararlos
+  :local pIp ""
+  :if (!$pDis && $pAddr != "" && [:typeof [:find $pAddr "/"]] != "num") do={
+    :do { :set pIp [:tostr [:resolve $pAddr]] } on-error={}
+  }
   :local active false
   :local activeRemote ""
   :local activeUptime ""
+  :local pRx -1
+  :local pTx -1
   :foreach ap in=[/ip/ipsec/active-peers/find where state="established"] do={
     :local apId ""
     :do { :set apId [:tostr [/ip/ipsec/active-peers/get $ap id]] } on-error={}
     :local apRemote [:tostr [/ip/ipsec/active-peers/get $ap remote-address]]
     :local apPeer ""
     :do { :set apPeer [:tostr [/ip/ipsec/active-peers/get $ap peer]] } on-error={}
-    :if (($apPeer != "" && $apPeer = $pName) || ($pAddr != "" && $apRemote != "" && [:typeof [:find $pAddr $apRemote]] = "num")) do={
+    :if (($apPeer != "" && $apPeer = $pName) || ($apPeer = "" && $pAddr != "" && $apRemote != "" && ([:typeof [:find $pAddr $apRemote]] = "num" || $pIp = $apRemote))) do={
       :set active true
       :set activeRemote $apRemote
-      :do { :set activeUptime [:tostr [/ip/ipsec/active-peers/get $ap uptime]] } on-error={}
+      # Bytes de la sesión (1.6.0): vuelven a 0 cuando el túnel se renegocia. Con más de una sesión hacia
+      # la misma IP (ej. un usuario L2TP detrás de esa sede) queda la de más tráfico, que es la del túnel.
+      :local aRx -1
+      :local aTx -1
+      :do { :set aRx [:tonum [/ip/ipsec/active-peers/get $ap rx-bytes]] } on-error={}
+      :do { :set aTx [:tonum [/ip/ipsec/active-peers/get $ap tx-bytes]] } on-error={}
+      :if ([:typeof $aRx] = "num" && [:typeof $aTx] = "num") do={
+        :if ($activeUptime = "" || ($aRx + $aTx) > ($pRx + $pTx)) do={
+          :set pRx $aRx
+          :set pTx $aTx
+          :do { :set activeUptime [:tostr [/ip/ipsec/active-peers/get $ap uptime]] } on-error={}
+        }
+      }
     }
   }
   :if ([:typeof [:find $upPeers ("," . $pName . ",")]] = "num") do={ :set active true }
-  :set ($ipsecPeers->[:len $ipsecPeers]) {"name"=$pName; "address"=$pAddr; "disabled"=$pDis; "established"=$active; "remote_address"=$activeRemote; "uptime"=$activeUptime}
+  :local pEntry {"name"=$pName; "address"=$pAddr; "disabled"=$pDis; "established"=$active; "remote_address"=$activeRemote; "uptime"=$activeUptime}
+  :if ($pRx >= 0 && $pTx >= 0) do={
+    :set ($pEntry->"rx_bytes") $pRx
+    :set ($pEntry->"tx_bytes") $pTx
+  }
+  :set ($ipsecPeers->[:len $ipsecPeers]) $pEntry
 }
 
 # ── Vecinos (LLDP/CDP/MNDP) para el mapa del sitio ───────────
