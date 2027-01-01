@@ -4,9 +4,9 @@ import { agoEs, type AttentionItem, type BackupDay } from '../../lib/telemetryRo
 
 const SHOWN = 5;
 
-export function AttentionPanel({ items, clientName, onPick, outdated, outdatedDelta, onOutdated }: {
+export function AttentionPanel({ items, clientName, onPick, outdated = 0, outdatedDelta = null, onOutdated }: {
   items: AttentionItem[]; clientName: (id: string | null) => string; onPick: (i: AttentionItem) => void;
-  outdated: number; outdatedDelta: number | null; onOutdated: () => void;
+  outdated?: number; outdatedDelta?: number | null; onOutdated?: () => void;
 }) {
   const [all, setAll] = useState(false);
   const visible = all ? items : items.slice(0, SHOWN);

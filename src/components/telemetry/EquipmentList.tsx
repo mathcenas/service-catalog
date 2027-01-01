@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from 'react';
-import { agoEs, groupByClient, type EquipmentRow, type RowStatus } from '../../lib/telemetryRows';
+import { agoEs, groupByClient, isQuiet, type EquipmentRow, type RowStatus } from '../../lib/telemetryRows';
 
 const STATUS: Record<RowStatus, { label: string; dot: string; pill: string }> = {
   ok:        { label: 'Bien',          dot: 'bg-emerald-500', pill: 'bg-emerald-50 text-emerald-700' },
@@ -31,12 +31,16 @@ type Props = { rows: EquipmentRow[]; openId: string | null; onOpen: (id: string 
 
 export function EquipmentList({ rows, openId, onOpen, renderDetail }: Props) {
   const [now] = useState(() => Date.now());
+  // Los que dejaron de informar van juntos al final: no tapan al resto, pero no se pierden de vista
+  const quiet = rows.filter(isQuiet);
+  const groups = groupByClient(rows.filter(r => !isQuiet(r)));
+  if (quiet.length) groups.push({ id: 'quiet', name: 'No están informando', rows: quiet });
   return (
     <div>
       <div className={`hidden px-5 py-2 text-[13px] text-slate-500 ${COLS}`} aria-hidden="true">
         <span>Equipo</span><span>CPU</span><span>Memoria</span><span>Disco</span><span>Estado</span><span className="text-right">Señal</span>
       </div>
-      {groupByClient(rows).map(g => (
+      {groups.map(g => (
         <section key={g.id || 'sin-cliente'}>
           <h3 className="flex justify-between border-y border-slate-100 bg-slate-50/70 px-5 py-1.5 text-[13px] font-semibold text-slate-900">
             {g.name}<span className="font-normal text-slate-500">{g.rows.length} {g.rows.length === 1 ? 'equipo' : 'equipos'}</span>
@@ -53,7 +57,7 @@ export function EquipmentList({ rows, openId, onOpen, renderDetail }: Props) {
                     <span className={`h-2 w-2 shrink-0 rounded-full ${st.dot}`} />
                     <div className="min-w-0 flex-1">
                       <div className="truncate text-sm font-medium text-slate-900">{r.name}</div>
-                      {r.kind && <div className="text-[13px] text-slate-500">{r.kind}</div>}
+                      {(isQuiet(r) || r.kind) && <div className="truncate text-[13px] text-slate-500">{isQuiet(r) ? r.client?.company_name ?? 'Sin cliente' : r.kind}</div>}
                     </div>
                     <span className="shrink-0 text-[13px] text-slate-500 lg:hidden">{r.lastSeen ? agoEs(r.lastSeen, now) : ''}</span>
                     <span className={`shrink-0 rounded-md px-2 py-0.5 text-[13px] lg:hidden ${st.pill}`}>{st.label}</span>

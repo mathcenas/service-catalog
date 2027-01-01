@@ -11,7 +11,7 @@ import { IngestRejectsView } from './IngestRejectsView';
 import { AclReviewSendModal } from './AclReviewSendModal';
 import { BackupStatus, ShareClientContext } from '../pages/SharePage';
 import { groupLabelOf } from '../lib/backupGroups';
-import { agoEs, backupWeek, buildAttention, buildRows, latestByServiceSource, needsAttention, normStatus, servicesToBackfill, type AttentionItem, type BackupLite, type EquipmentRow, type OpenTicket } from '../lib/telemetryRows';
+import { agoEs, backupWeek, buildAttention, buildRows, failedWithoutTicket, latestByServiceSource, needsAttention, normStatus, servicesToBackfill, type AttentionItem, type BackupLite, type EquipmentRow, type OpenTicket } from '../lib/telemetryRows';
 import { ClientPicker } from './telemetry/ClientPicker';
 import { EquipmentList } from './telemetry/EquipmentList';
 import { AttentionPanel, BackupWeekPanel } from './telemetry/TelemetrySide';
@@ -60,7 +60,7 @@ function isHbStale(hb: ServiceHeartbeat): boolean {
 }
 
 /** Abre la vista enfocada en un servicio (desde el tablero "Para hoy"). nonce fuerza re-aplicar el mismo foco. */
-export type TelemetryFocus = { serviceId: string; view: 'cards' | 'backups'; nonce: number };
+export type TelemetryFocus = { serviceId?: string; clientId?: string; view: 'cards' | 'backups'; nonce: number };
 
 type ViewMode = 'cards' | 'log' | 'backups' | 'acl' | 'sessions' | 'wifi' | 'routers' | 'updates' | 'rejects';
 const TABS: { id: ViewMode; label: string }[] = [
@@ -409,7 +409,9 @@ export function TelemetryDashboard({ services, clients, focus }: Props) {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
   useEffect(() => {
-    if (focus) goTo(focus.serviceId, focus.view);
+    if (!focus) return;
+    if (focus.serviceId) goTo(focus.serviceId, focus.view);
+    else { setClientFilter(focus.clientId ?? 'all'); setViewMode(focus.view); }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [focus?.nonce]);
   const [companyName, setCompanyName] = useState<string>('Cenas-Support');
@@ -428,13 +430,13 @@ export function TelemetryDashboard({ services, clients, focus }: Props) {
   const load = async () => {
     setLoading(true);
     const weekAgo = new Date(Date.now() - 7 * 86_400_000).toISOString();
-    const weekPage = (from: number) => supabase.from('service_backups').select('service_id,job_name,status,backed_up_at')
+    const weekPage = (from: number) => supabase.from('service_backups').select('service_id,job_name,status,backed_up_at,expected_interval_hours')
       .gte('backed_up_at', weekAgo).order('backed_up_at', { ascending: false }).range(from, from + 999);
     const [{ data: hbData }, { data: aclData }, { data: settingsData }, { data: ticketData }, { data: week1 }, { data: week2 }] = await Promise.all([
       supabase.from('service_heartbeats').select('*').order('received_at', { ascending: false }).limit(500),
       supabase.from('service_acl_snapshots').select('id,service_id,generated_at,snapshot').order('generated_at', { ascending: false }).limit(50),
       supabase.from('user_settings').select('logo_url,company_name').maybeSingle(),
-      supabase.from('alert_tickets').select('id,kind,title,detail,client_id,service_id,opened_at').eq('status', 'open'),
+      supabase.from('alert_tickets').select('id,alert_key,kind,title,detail,client_id,service_id,opened_at').eq('status', 'open'),
       weekPage(0), weekPage(1000),
     ]);
     setBackfill(null);
@@ -569,7 +571,9 @@ export function TelemetryDashboard({ services, clients, focus }: Props) {
       (!q || [r.svc.name, r.name, r.client?.company_name ?? ''].some(t => t.toLowerCase().includes(q))));
   }, [allRows, scopedIds, search]);
   const problemRows = clientRows.filter(needsAttention);
-  const attention = useMemo(() => buildAttention(tickets, allRows).filter(i => clientFilter === 'all' || i.clientId === clientFilter), [tickets, allRows, clientFilter]);
+  const attention = useMemo(() => [...buildAttention(tickets, allRows), ...failedWithoutTicket(weekBackups, tickets, services.filter(s => s.status === 'Active'))]
+    .filter(i => clientFilter === 'all' || i.clientId === clientFilter)
+    .sort((a, b) => b.since.localeCompare(a.since)), [tickets, allRows, weekBackups, services, clientFilter]);
   const week = useMemo(() => backupWeek(weekBackups.filter(b => scopedIds.has(b.service_id))), [weekBackups, scopedIds]);
   const scopedOutdated = outdatedScripts.filter(o => scopedIds.has(o.serviceId)).length;
   const backupTickets = attention.filter(i => i.target === 'backups').length;
