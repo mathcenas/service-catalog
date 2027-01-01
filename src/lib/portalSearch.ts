@@ -40,12 +40,20 @@ function specLines(v: unknown, path = '', depth = 0): string[] {
   return [`${path}: ${String(v)}`];
 }
 
-export function serviceDocs(services: Service[], clients: Client[]): Doc[] {
+/** Cómo entrar: Tailscale, AnyDesk y lo que el servidor publica (access) */
+function accessLines(s: Service, published: string[]): string[] {
+  const sp = (s.specifications ?? {}) as Record<string, unknown>;
+  const lines = [sp.tailscale_ip && `Tailscale: ${sp.tailscale_ip}`, sp.anydesk_id && `AnyDesk: ${sp.anydesk_id}`, ...published].filter(Boolean) as string[];
+  return lines.length ? ['Cómo entrar:', ...lines.map(l => `• ${l}`), ''] : [];
+}
+
+export function serviceDocs(services: Service[], clients: Client[], access: Map<string, string[]> = new Map()): Doc[] {
   const company = new Map(clients.map(c => [c.id, c.company_name]));
   return services.map(s => ({
     id: s.id, kind: 'servicio', title: s.business_name || s.name, client: company.get(s.client_id) ?? '',
     clientId: s.client_id, serviceId: s.id, closed: s.status === 'Cancelled',
     body: [
+      ...accessLines(s, access.get(s.id) ?? []),
       ...SERVICE_FIELDS.filter(([k]) => s[k] && !(k === 'name' && s.name === s.business_name)).map(([k, l]) => (l ? `${l}: ${s[k]}` : String(s[k]))),
       ...specLines(s.specifications),
     ].join('\n'),

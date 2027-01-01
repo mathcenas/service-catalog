@@ -74,3 +74,4 @@ Cuando el usuario corrija algo que se puede repetir, agregar acá una línea con
 - `scripts/README.md` y los README de cada carpeta: instalación de los scripts.
 - `docs/tailscale-etiquetas.md`: etiquetas y accesos de Tailscale, igual para todos los clientes.
 - `docs/roadmap.md`: pendientes y lo ya hecho.
+- Cómo entrar a cada equipo y cómo quedó armado: tabla `critical_notes` (notas internas, las trae el buscador con Ctrl+K). Si cambia algo de eso, actualizar la nota. `services.description` la ve el cliente: no va ahí.

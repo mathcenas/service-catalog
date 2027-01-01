@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Search, X, ExternalLink } from 'lucide-react';
 import { supabase, Service, Client } from '../lib/supabase';
+import { accessLabel, type Via } from '../lib/access';
 import { search, snippet, serviceDocs, clientDocs, KIND_LABEL, KIND_ORDER, type Doc, type Hit, type Kind } from '../lib/portalSearch';
 
 type Props = { services: Service[]; clients: Client[]; onClose: () => void; onOpen: (d: Doc) => void };
@@ -12,7 +13,7 @@ const OPEN_LABEL: Record<Kind, string> = {
 };
 
 /** Lo que no está ya cargado en el panel. Se pide cada vez que se abre el buscador: son pocos registros. */
-async function loadExtra(services: Service[], clients: Client[]): Promise<{ docs: Doc[]; failed: string[] }> {
+async function loadExtra(services: Service[], clients: Client[]): Promise<{ docs: Doc[]; access: Map<string, string[]>; failed: string[] }> {
   const company = new Map(clients.map(c => [c.id, c.company_name]));
   const svc = new Map(services.map(s => [s.id, s]));
   const clientOf = (serviceId?: string | null) => svc.get(serviceId ?? '')?.client_id ?? null;
@@ -26,25 +27,28 @@ async function loadExtra(services: Service[], clients: Client[]): Promise<{ docs
   const [road, notes, tickets, contacts, pubs, sites, devs] = await Promise.all([
     get<{ id: string; title: string; description: string | null; status: string; client_id: string | null; service_id: string | null; updated_at: string }>('Roadmap',
       supabase.from('roadmap_items').select('id, title, description, status, client_id, service_id, updated_at').limit(1000)),
-    get<{ id: string; label: string; body: string; site_service_id: string | null; updated_at: string }>('Notas',
+    get<{ id: string; label: string | null; body: string | null; site_service_id: string | null; updated_at: string }>('Notas',
       supabase.from('critical_notes').select('id, label, body, site_service_id, updated_at').limit(1000)),
     get<{ id: string; title: string; detail: string | null; client_id: string | null; service_id: string | null; opened_at: string; resolved_at: string | null; resolve_note: string | null }>('Tickets',
       supabase.from('alert_tickets').select('id, title, detail, client_id, service_id, opened_at, resolved_at, resolve_note').order('opened_at', { ascending: false }).limit(1000)),
     get<{ id: string; name: string; email: string; role: string | null; client_id: string }>('Contactos',
       supabase.from('client_contacts').select('id, name, email, role, client_id').limit(1000)),
-    get<{ id: string; address: string; target: string | null; note: string | null; service_id: string; client_id: string | null }>('Publicado',
-      supabase.from('published_services').select('id, address, target, note, service_id, client_id').limit(1000)),
+    get<{ id: string; address: string; target: string | null; note: string | null; service_id: string; client_id: string | null; source: string; is_public: boolean; restricted: boolean; via: Via | null }>('Publicado',
+      supabase.from('published_services').select('id, address, target, note, service_id, client_id, source, is_public, restricted, via').order('address').limit(1000)),
     get<{ id: string; name: string; client_id: string }>('Sitios', supabase.from('sites').select('id, name, client_id').limit(1000)),
     get<{ id: string; name: string; ip_address: string | null; mac_address: string | null; model: string | null; site_id: string; last_seen: string | null }>('Equipos de red',
       supabase.from('net_devices').select('id, name, ip_address, mac_address, model, site_id, last_seen').order('last_seen', { ascending: false }).limit(1000)),
   ]);
   const site = new Map(sites.map(s => [s.id, s]));
-  return { failed, docs: [
+  // "Cómo entrar" de cada servidor: lo que publica y por dónde (Cloudflare, Tailscale o directo)
+  const access = new Map<string, string[]>();
+  for (const p of pubs) access.set(p.service_id, [...(access.get(p.service_id) ?? []), `${p.address} — ${accessLabel(p)}`]);
+  return { failed, access, docs: [
     ...road.map((r): Doc => { const c = r.client_id ?? clientOf(r.service_id); return { id: r.id, kind: 'roadmap', title: r.title, client: name(c), clientId: c, serviceId: r.service_id, closed: r.status === 'Released', at: r.updated_at, body: r.description ?? '' }; }),
-    ...notes.map((n): Doc => { const c = clientOf(n.site_service_id); return { id: n.id, kind: 'nota', title: n.label, client: name(c), clientId: c, serviceId: n.site_service_id, at: n.updated_at, body: n.body ?? '' }; }),
+    ...notes.map((n): Doc => { const c = clientOf(n.site_service_id); return { id: n.id, kind: 'nota', title: n.label || 'Nota', client: name(c), clientId: c, serviceId: n.site_service_id, at: n.updated_at, body: n.body ?? '' }; }),
     ...tickets.map((t): Doc => { const c = t.client_id ?? clientOf(t.service_id); return { id: t.id, kind: 'ticket', title: t.title, client: name(c), clientId: c, serviceId: t.service_id, closed: !!t.resolved_at, at: t.opened_at, body: [t.detail, t.resolve_note].filter(Boolean).join('\n') }; }),
     ...contacts.map((c): Doc => ({ id: c.id, kind: 'contacto', title: c.name, client: name(c.client_id), clientId: c.client_id, body: [c.email, c.role].filter(Boolean).join('\n') })),
-    ...pubs.map((p): Doc => { const c = p.client_id ?? clientOf(p.service_id); const s = svc.get(p.service_id); return { id: p.id, kind: 'publicado', title: p.address, client: name(c), clientId: c, serviceId: p.service_id, body: [p.target && `Va a: ${p.target}`, s && `Servidor: ${s.business_name || s.name}`, p.note].filter(Boolean).join('\n') }; }),
+    ...pubs.map((p): Doc => { const c = p.client_id ?? clientOf(p.service_id); const s = svc.get(p.service_id); return { id: p.id, kind: 'publicado', title: p.address, client: name(c), clientId: c, serviceId: p.service_id, body: [accessLabel(p), p.target && `Va a: ${p.target}`, s && `Servidor: ${s.business_name || s.name}`, p.note].filter(Boolean).join('\n') }; }),
     ...devs.map((d): Doc => { const s = site.get(d.site_id); return { id: d.id, kind: 'equipo', title: d.name, client: name(s?.client_id), clientId: s?.client_id, at: d.last_seen, body: [d.ip_address && `IP: ${d.ip_address}`, d.mac_address && `MAC: ${d.mac_address}`, d.model && `Modelo: ${d.model}`, s && `Sitio: ${s.name}`, d.last_seen && `Visto: ${fmt(d.last_seen)}`].filter(Boolean).join('\n') }; }),
   ] };
 }
@@ -52,6 +56,7 @@ async function loadExtra(services: Service[], clients: Client[]): Promise<{ docs
 export function SearchPalette({ services, clients, onClose, onOpen }: Props) {
   const [q, setQ] = useState('');
   const [extra, setExtra] = useState<Doc[] | null>(null);
+  const [access, setAccess] = useState<Map<string, string[]>>(new Map());
   const [failed, setFailed] = useState<string[]>([]);
   const [sel, setSel] = useState(0);
   const [openId, setOpenId] = useState<string | null>(null);
@@ -61,14 +66,14 @@ export function SearchPalette({ services, clients, onClose, onOpen }: Props) {
   useEffect(() => {
     input.current?.focus();
     let alive = true;
-    loadExtra(services, clients).then(r => { if (alive) { setExtra(r.docs); setFailed(r.failed); } })
+    loadExtra(services, clients).then(r => { if (alive) { setExtra(r.docs); setAccess(r.access); setFailed(r.failed); } })
       .catch(() => { if (alive) { setExtra([]); setFailed(['lo demás']); } });
     return () => { alive = false; };
     // Se carga una vez por apertura: un refresco de fondo del panel no vuelve a pedir todo
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const docs = useMemo(() => [...serviceDocs(services, clients), ...clientDocs(clients), ...(extra ?? [])], [services, clients, extra]);
+  const docs = useMemo(() => [...serviceDocs(services, clients, access), ...clientDocs(clients), ...(extra ?? [])], [services, clients, extra, access]);
   const { hits, partial } = useMemo(() => search(docs, q), [docs, q]);
   const groups = useMemo(() => KIND_ORDER.map(k => {
     const all = hits.filter(h => h.kind === k);

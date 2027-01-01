@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Copy, Check, ExternalLink, Lock, Search, Trash2 } from 'lucide-react';
+import { accessLabel, type Via } from '../lib/access';
 import { supabase } from '../lib/supabase';
 import { AnyDeskButton } from './AnyDeskButton';
 
@@ -15,7 +16,7 @@ type Svc = {
 type Source = 'npm' | 'tailscale-serve' | 'tailscale-funnel' | 'cloudflared' | 'manual';
 type Pub = {
   id: string; service_id: string; source: Source; address: string; scheme: string | null; target: string | null;
-  is_public: boolean; restricted: boolean; client_id: string | null; note: string | null; last_seen: string | null;
+  is_public: boolean; restricted: boolean; client_id: string | null; note: string | null; last_seen: string | null; via?: Via | null;
 };
 type Row = Pub & { host: Svc; ownerId: string; inCatalog: boolean; stale: boolean };
 
@@ -27,16 +28,13 @@ const SOURCE: Record<Source, { label: string; color: string }> = {
   manual: { label: 'Cargado a mano', color: '#94a3b8' },
 };
 const STALE_MS = 26 * 3_600_000;
-const COLS = 'id, service_id, source, address, scheme, target, is_public, restricted, client_id, note, last_seen';
+const COLS = 'id, service_id, source, address, scheme, target, is_public, restricted, client_id, note, last_seen, via';
 
 const hostOf = (v: string | null) => (v ?? '').trim().toLowerCase().replace(/^[a-z]+:\/\//, '').split(/[/?#]/)[0].replace(/:\d+$/, '');
 const isLocal = (h: string) => !h.includes('.') || /\.(local|lan|home)$/.test(h) || /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(h);
 const svcName = (s: Svc) => s.business_name || s.name;
 const urlOf = (r: Pub) => (r.scheme === 'tcp' || r.address.includes(' ') ? null : `${r.scheme ?? 'https'}://${r.address}`);
-const access = (r: Row) => [
-  r.is_public ? 'Desde cualquier lado' : r.source === 'manual' ? 'Red local' : 'Solo con Tailscale',
-  r.restricted ? 'con restricción en el proxy' : '',
-].filter(Boolean).join(', ');
+const access = (r: Row) => (r.source === 'manual' && !r.is_public ? 'Red local' : accessLabel(r));
 
 export function PublishedView() {
   const [clients, setClients] = useState<{ id: string; company_name: string }[]>([]);
@@ -89,7 +87,7 @@ export function PublishedView() {
     const q = search.trim().toLowerCase();
     return rows
       .filter(r => !clientId || r.ownerId === clientId || r.host.client_id === clientId)
-      .filter(r => !q || [r.address, r.target, r.note, svcName(r.host), r.host.name, r.host.provider, clientName.get(r.ownerId), SOURCE[r.source].label]
+      .filter(r => !q || [r.address, r.target, r.note, svcName(r.host), r.host.name, r.host.provider, clientName.get(r.ownerId), SOURCE[r.source].label, access(r)]
         .some(v => (v ?? '').toLowerCase().includes(q)))
       .sort((a, b) => (clientName.get(a.ownerId) ?? '').localeCompare(clientName.get(b.ownerId) ?? '') || svcName(a.host).localeCompare(svcName(b.host)) || a.address.localeCompare(b.address));
   }, [rows, clientId, search, clientName]);
