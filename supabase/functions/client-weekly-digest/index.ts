@@ -47,10 +47,19 @@ async function buildMonthly(supabase: any, client: any, serviceList: any[], port
       .gte("received_at", new Date(now.getTime() - 3 * 3_600_000).toISOString()).limit(1);
     return !!data?.length;
   };
-  const [good, up, { data: road }, { data: lics }] = await Promise.all([
+  // Días de Uruguay con alguna copia fallida (sin los trabajos dados de baja)
+  const failedDays = async () => {
+    if (!backed.length) return 0;
+    const { data } = await supabase.from("service_backups").select("backed_up_at, expected_interval_hours").in("service_id", backed.map((s: any) => s.id))
+      .eq("status", "failed").gte("backed_up_at", start.toISOString()).lt("backed_up_at", end.toISOString()).limit(1000);
+    return new Set((data ?? []).filter((b: any) => (b.expected_interval_hours ?? 0) < 80000)
+      .map((b: any) => new Date(new Date(b.backed_up_at).getTime() - 3 * 3_600_000).toISOString().slice(0, 10))).size;
+  };
+  const [good, up, failed, { data: road }, { data: lics }] = await Promise.all([
     Promise.all(backed.map((s: any) => goodOf(s.id))),
     Promise.all(monitored.map((s: any) => online(s.id))),
-    supabase.from("roadmap_items").select("title, status, category, notified_at, updated_at").eq("client_id", client.id).eq("is_public", true),
+    failedDays(),
+    supabase.from("roadmap_items").select("title, status, category, notified_at, updated_at, roadmap_item_updates(note, created_at)").eq("client_id", client.id).eq("is_public", true),
     supabase.from("client_licenses").select("software_name, expiration_date").eq("client_id", client.id)
       .gte("expiration_date", today).lte("expiration_date", in30d).order("expiration_date"),
   ]);
@@ -58,11 +67,15 @@ async function buildMonthly(supabase: any, client: any, serviceList: any[], port
   return monthlyEmail({
     company: client.company_name, monthStart: start, monthEnd: end, now, portalUrl,
     backups: backed.map((s: any, i: number) => ({ name: nameOf(s), maxAgeHours: s.backup_max_age_hours ?? null, good: good[i] })),
+    failedDays: failed,
     devices: { total: monitored.length, online: up.filter(Boolean).length },
     finished: (road ?? []).filter((r: any) => r.status === "Released" && r.updated_at >= start.toISOString() && r.updated_at < end.toISOString()).map((r: any) => r.title),
     // Problemas ya avisados en los últimos 90 días y todavía abiertos
     open: (road ?? []).filter((r: any) => r.category === "problem" && r.status !== "Released" && r.notified_at && r.notified_at >= recent)
-      .sort((a: any, b: any) => b.notified_at.localeCompare(a.notified_at)).map((r: any) => ({ title: r.title, since: r.notified_at })),
+      .sort((a: any, b: any) => b.notified_at.localeCompare(a.notified_at)).map((r: any) => ({
+        title: r.title, since: r.notified_at,
+        note: (r.roadmap_item_updates ?? []).filter((u: any) => u.note).sort((a: any, b: any) => b.created_at.localeCompare(a.created_at))[0]?.note?.split("\n")[0].slice(0, 200) ?? null,
+      })),
     expiring: (lics ?? []).map((l: any) => ({ name: l.software_name, date: l.expiration_date.slice(0, 10) })),
   });
 }

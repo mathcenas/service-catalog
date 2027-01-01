@@ -9,9 +9,12 @@ export type MonthlyInput = {
   monthStart: Date; monthEnd: Date; now: Date;
   /** Servicios con respaldo: horas admitidas entre copias (null = diario) y fechas de las copias buenas */
   backups: { name: string; maxAgeHours: number | null; good: string[] }[];
+  /** Días del mes en que falló alguna copia, aunque otras salieran bien */
+  failedDays: number;
   devices: { total: number; online: number };
   finished: string[];
-  open: { title: string; since: string | null }[];
+  /** note: la última novedad cargada en el ticket ("ya se compró…"); reemplaza a la fecha de aviso */
+  open: { title: string; since: string | null; note?: string | null }[];
   expiring: { name: string; date: string }[];
   portalUrl: string | null;
 };
@@ -54,6 +57,11 @@ export function backupLine(i: MonthlyInput): Line | null {
   };
   const month = i.monthStart.toLocaleDateString("es-UY", { month: "long", timeZone: TZ }).toLowerCase();
   const d = Math.max(1, Math.ceil(maxGap / DAY));
+  // Un día suelto no se cuenta; si se repitió, el cliente tiene que saberlo aunque hoy esté bien
+  if (i.failedDays >= 3 && !slipped.length) return {
+    ok: false, title: "Tu información está respaldada, pero hubo fallas",
+    text: `Algunas copias fallaron en ${month}. ${d <= 3 ? `Aun así, ningún servicio pasó más de ${days(d)} sin una copia nueva.` : "Hoy todos los servicios tienen una copia reciente."}`,
+  };
   return {
     ok: true, title: "Tu información está respaldada",
     text: slipped.length ? `En ${month}, ${list(slipped.slice(0, 2).map(s => `${s.name} estuvo ${days(s.d)} sin una copia nueva`))}. Ya está resuelto.`
@@ -75,7 +83,7 @@ export function monthlyEmail(i: MonthlyInput): { subject: string; html: string }
   const open = i.open.slice(0, 2), finished = i.finished.slice(0, 3), expiring = i.expiring.slice(0, 2);
   const pending = i.open.length + i.expiring.length;
   const allOk = lines.every(l => l.ok);
-  const subject = `${i.company}: ${allOk ? `${month} en orden` : `resumen de ${month}`}${pending ? `, ${pending} ${pending === 1 ? "tema pendiente" : "temas pendientes"}` : ""}`;
+  const subject = `${i.company}: ${allOk ? `${month} en orden` : `resumen de ${month}`}${pending ? `, ${pending} ${pending === 1 ? "tema en curso" : "temas en curso"}` : ""}`;
 
   const row = (l: Line) => `<tr>
       <td valign="top" width="30" style="padding:0 0 18px;"><div style="width:20px;height:20px;border-radius:10px;background:${l.ok ? "#059669" : "#D97706"};color:#ffffff;font-size:12px;line-height:20px;text-align:center;font-weight:700;">${l.ok ? "&#10003;" : "!"}</div></td>
@@ -92,8 +100,8 @@ export function monthlyEmail(i: MonthlyInput): { subject: string; html: string }
     <div style="font-size:24px;font-weight:700;color:${B.primary};margin:2px 0 20px;">${Month}, en resumen</div>
     <table role="presentation" width="100%" cellpadding="0" cellspacing="0">${lines.map(row).join("")}</table>
     ${block("Terminamos este mes", finished.map(esc))}
-    ${block("Sigue pendiente", [
-      ...open.map(o => `${esc(o.title)}${o.since ? ` <span style="color:${B.textMid};">(avisado el ${dayMonth(o.since)})</span>` : ""}`),
+    ${block("En curso", [
+      ...open.map(o => o.note ? `<strong style="color:${B.primary};">${esc(o.title)}</strong><br>${esc(o.note)}` : `${esc(o.title)}${o.since ? ` <span style="color:${B.textMid};">(avisado el ${dayMonth(o.since)})</span>` : ""}`),
       ...expiring.map(e => `${esc(e.name)} vence el ${dayMonth(e.date)}`),
     ])}
     ${i.portalUrl ? `<table role="presentation" cellpadding="0" cellspacing="0" style="margin:8px 0 14px;"><tr><td style="background:${B.primary};border-radius:8px;"><a href="${esc(i.portalUrl)}" style="display:inline-block;padding:11px 20px;font-size:14px;font-weight:700;color:#ffffff;text-decoration:none;">Ver el detalle en tu portal</a></td></tr></table>` : ""}
