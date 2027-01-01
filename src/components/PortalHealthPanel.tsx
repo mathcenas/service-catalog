@@ -12,7 +12,9 @@ type Check = { run_at: string; clients: number; checks: number; failures: number
 
 const fmt = (iso: string) => new Date(iso).toLocaleString('es-UY', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
 
-export function PortalHealthPanel({ clients }: { clients: Client[] }) {
+/** onlyIfBroken: en Inicio, no ocupa lugar mientras todo anda. */
+export function PortalHealthPanel({ clients, onlyIfBroken = false }: { clients: Client[]; onlyIfBroken?: boolean }) {
+  const [loaded, setLoaded] = useState(false);
   const [errors, setErrors] = useState<ErrRow[]>([]);
   const [check, setCheck] = useState<Check | null>(null);
   const [running, setRunning] = useState(false);
@@ -27,6 +29,7 @@ export function PortalHealthPanel({ clients }: { clients: Client[] }) {
     ]);
     setErrors((e ?? []) as ErrRow[]);
     setCheck(((c ?? [])[0] as Check) ?? null);
+    setLoaded(true);
   }, []);
 
   useEffect(() => { load(); }, [load]);
@@ -44,6 +47,8 @@ export function PortalHealthPanel({ clients }: { clients: Client[] }) {
 
   const stale = !check || Date.now() - new Date(check.run_at).getTime() > 36 * 3_600_000;
   const ok = errors.length === 0 && !stale && check?.failures === 0;
+
+  if (onlyIfBroken && (!loaded || ok)) return null;
 
   return (
     <div className={`bg-white rounded-xl border p-4 ${ok ? 'border-gray-200' : 'border-red-200'}`}>

@@ -23,8 +23,8 @@ const REASON: Record<Reason, { label: string; fix: string }> = {
 const WHAT: Record<string, string> = { 'ingest-heartbeat': 'Estado', 'ingest-backup': 'Respaldo' };
 const fmt = (iso: string) => new Date(iso).toLocaleString('es-UY', { timeZone: 'America/Montevideo', day: 'numeric', month: 'numeric', hour: '2-digit', minute: '2-digit' });
 
-export function IngestRejectsView({ services, clients }: { services: Service[]; clients: Client[] }) {
-  const [rows, setRows] = useState<Row[]>([]);
+export function IngestRejectsView({ services, clients, onlyIds }: { services: Service[]; clients: Client[]; onlyIds?: Set<string> }) {
+  const [allRows, setRows] = useState<Row[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [withDup, setWithDup] = useState(false);
@@ -41,6 +41,8 @@ export function IngestRejectsView({ services, clients }: { services: Service[]; 
     setLoading(false);
   }, [withDup]);
   useEffect(() => { load(); }, [load]);
+
+  const rows = onlyIds ? allRows.filter(r => (r.service_id && onlyIds.has(r.service_id)) || (r.match_service_id && onlyIds.has(r.match_service_id))) : allRows;
 
   const label = useMemo(() => {
     const company = new Map(clients.map(c => [c.id, c.company_name]));

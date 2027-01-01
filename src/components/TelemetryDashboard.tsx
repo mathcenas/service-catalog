@@ -1,5 +1,5 @@
 import { useEffect, useState, useMemo, Fragment } from 'react';
-import { Activity, AlertTriangle, CheckCircle2, Clock, RefreshCw, Search, Trash2, HardDrive, Wifi, Monitor, Server, LayoutGrid, List, Users, Download, ChevronRight, ChevronDown, TrendingUp, Globe, Network, MonitorSmartphone, Lock, X, Loader2, Inbox } from 'lucide-react';
+import { Activity, AlertTriangle, CheckCircle2, Clock, RefreshCw, Search, Trash2, HardDrive, Wifi, Monitor, Server, Users, Download, ChevronRight, ChevronDown, TrendingUp, Globe, Network, MonitorSmartphone, Lock, X, Loader2, MoreHorizontal } from 'lucide-react';
 import { supabase, Service, Client, ServiceHeartbeat } from '../lib/supabase';
 import { ServiceMetricsModal } from './ServiceMetricsModal';
 import { BackupMetricsModal } from './BackupMetricsModal';
@@ -11,6 +11,10 @@ import { IngestRejectsView } from './IngestRejectsView';
 import { AclReviewSendModal } from './AclReviewSendModal';
 import { BackupStatus, ShareClientContext } from '../pages/SharePage';
 import { groupLabelOf } from '../lib/backupGroups';
+import { agoEs, backupWeek, buildAttention, buildRows, failedWithoutTicket, latestByServiceSource, needsAttention, normStatus, servicesToBackfill, type AttentionItem, type BackupLite, type EquipmentRow, type OpenTicket } from '../lib/telemetryRows';
+import { ClientPicker } from './telemetry/ClientPicker';
+import { EquipmentList } from './telemetry/EquipmentList';
+import { AttentionPanel, BackupWeekPanel } from './telemetry/TelemetrySide';
 
 interface ServiceBackup {
   id: string;
@@ -55,17 +59,21 @@ function isHbStale(hb: ServiceHeartbeat): boolean {
   return (Date.now() - new Date(hb.received_at).getTime()) > staleThresholdForSource(hb.source);
 }
 
-// Card-level silence alert — independent of per-source thresholds
-function cardStaleLevel(latest: ServiceHeartbeat | undefined): 'none' | 'warn' | 'dead' {
-  if (!latest) return 'none';
-  const hours = (Date.now() - new Date(latest.received_at).getTime()) / 3600000;
-  if (hours > 72) return 'dead';
-  if (hours > 24) return 'warn';
-  return 'none';
-}
-
 /** Abre la vista enfocada en un servicio (desde el tablero "Para hoy"). nonce fuerza re-aplicar el mismo foco. */
-export type TelemetryFocus = { serviceId: string; view: 'cards' | 'backups'; nonce: number };
+export type TelemetryFocus = { serviceId?: string; clientId?: string; view: 'cards' | 'backups'; nonce: number };
+
+type ViewMode = 'cards' | 'log' | 'backups' | 'acl' | 'sessions' | 'wifi' | 'routers' | 'updates' | 'rejects';
+const TABS: { id: ViewMode; label: string }[] = [
+  { id: 'cards', label: 'Equipos' },
+  { id: 'backups', label: 'Respaldos' },
+  { id: 'acl', label: 'Accesos' },
+  { id: 'sessions', label: 'Sesiones' },
+  { id: 'wifi', label: 'Wi-Fi' },
+  { id: 'routers', label: 'Routers' },
+  { id: 'updates', label: 'Actualizaciones' },
+  { id: 'rejects', label: 'Envíos' },
+  { id: 'log', label: 'Registro' },
+];
 
 type Props = {
   services: Service[];
@@ -317,7 +325,7 @@ function CardIdentityHeader({ sources }: { sources: ServiceHeartbeat[] }) {
   };
 
   return (
-    <div className="flex flex-wrap items-center gap-1.5 mt-1.5 ml-4">
+    <div className="flex flex-wrap items-center gap-1.5">
       {wanIp && (
         <button
           onClick={() => copy(wanIp, 'wan')}
@@ -370,40 +378,40 @@ export function TelemetryDashboard({ services, clients, focus }: Props) {
   const [heartbeats, setHeartbeats] = useState<ServiceHeartbeat[]>([]);
   const [backups, setBackups] = useState<ServiceBackup[]>([]);
   const [aclSnapshots, setAclSnapshots] = useState<AclSnapshot[]>([]);
-  const [aclClientFilter, setAclClientFilter] = useState<string>('all');
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
   const [clientFilter, setClientFilter] = useState<string>('all');
-  const [outdatedExpanded, setOutdatedExpanded] = useState(false);
-  const [backupSearch, setBackupSearch] = useState('');
-  const [backupClientFilter, setBackupClientFilter] = useState<string>('all');
-  const [statusFilter, setStatusFilter] = useState<'all' | 'ok' | 'warning' | 'error' | 'stale' | 'no-data'>('all');
+  const [onlyProblems, setOnlyProblems] = useState(false);
+  const [openId, setOpenId] = useState<string | null>(null);
+  const [backfill, setBackfill] = useState<ServiceHeartbeat[] | null>(null);
+  const [tickets, setTickets] = useState<OpenTicket[]>([]);
+  const [weekBackups, setWeekBackups] = useState<BackupLite[]>([]);
+  const [loadedAt, setLoadedAt] = useState<number | null>(null);
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [showAllBackups, setShowAllBackups] = useState(false);
-  const [viewMode, setViewMode] = useState<'cards' | 'log' | 'backups' | 'acl' | 'sessions' | 'wifi' | 'routers' | 'updates' | 'rejects'>('cards');
+  const [viewMode, setViewMode] = useState<ViewMode>('cards');
   const [logoUrl, setLogoUrl] = useState<string | null>(null);
   const [liveDevices, setLiveDevices] = useState<Record<string, SoftwareImport[]>>({});
   useEffect(() => {
     if (viewMode === 'acl') fetchLiveDeviceImports().then(setLiveDevices);
   }, [viewMode]);
 
+  /** Lleva a un servicio: su fila abierta en Equipos, o sus respaldos. */
+  const goTo = (serviceId: string, view: 'cards' | 'backups') => {
+    const svc = services.find(s => s.id === serviceId);
+    if (!svc) return;
+    setClientFilter(svc.client_id);
+    setOnlyProblems(false);
+    setShowAllBackups(false);
+    setSearch(view === 'backups' ? svc.business_name || svc.name : '');
+    setOpenId(view === 'cards' ? serviceId : null);
+    setViewMode(view);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
   useEffect(() => {
     if (!focus) return;
-    const svc = services.find(s => s.id === focus.serviceId);
-    if (!svc) return;
-    const name = svc.business_name || svc.name;
-    if (focus.view === 'backups') {
-      setBackupClientFilter('all');
-      setBackupSearch(name);
-      setShowAllBackups(false);
-    } else {
-      setClientFilter('all');
-      setStatusFilter('all');
-      setSearch(name);
-      setExpandedId(null);
-    }
-    setViewMode(focus.view);
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+    if (focus.serviceId) goTo(focus.serviceId, focus.view);
+    else { setClientFilter(focus.clientId ?? 'all'); setViewMode(focus.view); }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [focus?.nonce]);
   const [companyName, setCompanyName] = useState<string>('Cenas-Support');
@@ -421,14 +429,21 @@ export function TelemetryDashboard({ services, clients, focus }: Props) {
 
   const load = async () => {
     setLoading(true);
-    const [{ data: hbData }, { data: backupData }, { data: aclData }, { data: settingsData }] = await Promise.all([
+    const weekAgo = new Date(Date.now() - 7 * 86_400_000).toISOString();
+    const weekPage = (from: number) => supabase.from('service_backups').select('service_id,job_name,status,backed_up_at,expected_interval_hours')
+      .gte('backed_up_at', weekAgo).order('backed_up_at', { ascending: false }).range(from, from + 999);
+    const [{ data: hbData }, { data: aclData }, { data: settingsData }, { data: ticketData }, { data: week1 }, { data: week2 }] = await Promise.all([
       supabase.from('service_heartbeats').select('*').order('received_at', { ascending: false }).limit(500),
-      supabase.from('service_backups').select('*').order('backed_up_at', { ascending: false }).limit(200),
       supabase.from('service_acl_snapshots').select('id,service_id,generated_at,snapshot').order('generated_at', { ascending: false }).limit(50),
       supabase.from('user_settings').select('logo_url,company_name').maybeSingle(),
+      supabase.from('alert_tickets').select('id,alert_key,kind,title,detail,client_id,service_id,opened_at').eq('status', 'open'),
+      weekPage(0), weekPage(1000),
     ]);
+    setBackfill(null);
     setHeartbeats(hbData || []);
-    setBackups(backupData || []);
+    setTickets((ticketData as OpenTicket[]) || []);
+    setWeekBackups([...((week1 as BackupLite[]) || []), ...((week2 as BackupLite[]) || [])]);
+    setLoadedAt(Date.now());
     setAclSnapshots((aclData as AclSnapshot[]) || []);
     if (settingsData) {
       if (settingsData.logo_url) setLogoUrl(settingsData.logo_url);
@@ -442,6 +457,26 @@ export function TelemetryDashboard({ services, clients, focus }: Props) {
     fetchLatestVersions().then(setLatestVersions);
   }, []);
 
+  // Los últimos 500 informes cubren unas pocas horas: de los equipos que no aparecen ahí se pide aparte
+  // lo último que mandaron. Sin esto, uno callado desde ayer figuraba como "nunca informó".
+  useEffect(() => {
+    if (loading || !services.length) return;
+    let alive = true;
+    Promise.all(servicesToBackfill(services, heartbeats).map(id =>
+      supabase.from('service_heartbeats').select('*').eq('service_id', id).order('received_at', { ascending: false }).limit(20)
+    )).then(res => { if (alive) setBackfill(res.flatMap(r => (r.data as ServiceHeartbeat[]) || [])); });
+    return () => { alive = false; };
+  }, [loading, heartbeats, services]);
+
+  // Con un cliente elegido se piden sus respaldos: los últimos 200 de todos podían no traer ninguno suyo
+  useEffect(() => {
+    let alive = true;
+    let q = supabase.from('service_backups').select('*').order('backed_up_at', { ascending: false }).limit(200);
+    if (clientFilter !== 'all') q = q.in('service_id', services.filter(s => s.client_id === clientFilter).map(s => s.id));
+    q.then(({ data }) => { if (alive) setBackups((data as ServiceBackup[]) || []); });
+    return () => { alive = false; };
+  }, [clientFilter, services, loadedAt]);
+
 
   const getServiceName = (id: string) => {
     const s = services.find(sv => sv.id === id);
@@ -454,84 +489,18 @@ export function TelemetryDashboard({ services, clients, focus }: Props) {
     return clients.find(c => c.id === s.client_id);
   };
 
-  // Normalize status values: backup scripts send "success"/"failed",
-  // heartbeat scripts send "ok"/"warning"/"error"
-  const normalizeStatus = (status: string): string => {
-    if (status === 'success') return 'ok';
-    if (status === 'failed') return 'error';
-    return status;
-  };
+  const scoped = useMemo(() => (clientFilter === 'all' ? services : services.filter(s => s.client_id === clientFilter)), [services, clientFilter]);
+  const scopedIds = useMemo(() => new Set(scoped.map(s => s.id)), [scoped]);
 
   // Latest heartbeat per service per source
-  const latestPerServiceSource = useMemo(() => {
-    const map = new Map<string, ServiceHeartbeat>(); // key: serviceId|source
-    for (const hb of heartbeats) {
-      const key = `${hb.service_id}|${hb.source}`;
-      if (!map.has(key)) map.set(key, hb);
-    }
-    return map;
-  }, [heartbeats]);
+  const latestPerServiceSource = useMemo(() => latestByServiceSource([...heartbeats, ...(backfill ?? [])]), [heartbeats, backfill]);
 
-  // Latest heartbeat per service (any source, most recent)
-  const latestPerService = useMemo(() => {
-    const map = new Map<string, ServiceHeartbeat>();
-    for (const hb of heartbeats) {
-      if (!map.has(hb.service_id)) map.set(hb.service_id, hb);
-    }
-    return map;
-  }, [heartbeats]);
-
-  // Services that have sent at least one heartbeat, grouped
-  const serviceCards = useMemo(() => {
-    const serviceIds = new Set<string>();
-    for (const hb of heartbeats) serviceIds.add(hb.service_id);
-
-    const withHeartbeat = Array.from(serviceIds).map(serviceId => {
-      const svc = services.find(s => s.id === serviceId && s.telemetry_enabled === true);
-      const client = svc ? clients.find(c => c.id === svc.client_id) : null;
-
-      // All sources for this service
-      const sources: ServiceHeartbeat[] = [];
-      for (const [key, hb] of latestPerServiceSource.entries()) {
-        if (key.startsWith(serviceId + '|')) sources.push(hb);
-      }
-      sources.sort((a, b) => a.source.localeCompare(b.source));
-
-      const worstStatus = sources.reduce((worst, hb) => {
-        if (isHbStale(hb)) return worst === 'error' ? 'error' : 'stale';
-        const s = normalizeStatus(hb.status);
-        if (s === 'error') return 'error';
-        if (s === 'warning' && worst !== 'error') return 'warning';
-        return worst;
-      }, 'ok' as string);
-
-      const latest = latestPerService.get(serviceId);
-
-      return { serviceId, svc, client, sources, worstStatus, latest };
-    });
-
-    // Services that have never reported — shown as 'no-data'
-    const silent = services
-      .filter(s => !serviceIds.has(s.id) && s.status === 'Active' && s.telemetry_enabled === true)
-      .map(svc => {
-        const client = clients.find(c => c.id === svc.client_id) ?? null;
-        return { serviceId: svc.id, svc, client, sources: [], worstStatus: 'no-data', latest: undefined };
-      });
-
-    const order = { error: 0, stale: 1, warning: 2, ok: 3, 'no-data': 4 };
-    return [...withHeartbeat, ...silent].sort((a, b) =>
-      (order[a.worstStatus as keyof typeof order] ?? 5) - (order[b.worstStatus as keyof typeof order] ?? 5)
-    );
-  }, [heartbeats, latestPerServiceSource, latestPerService, services, clients]);
-
-  const stats = useMemo(() => {
-    const ok       = serviceCards.filter(c => c.worstStatus === 'ok').length;
-    const warnings = serviceCards.filter(c => c.worstStatus === 'warning').length;
-    const errors   = serviceCards.filter(c => c.worstStatus === 'error').length;
-    const stale    = serviceCards.filter(c => c.worstStatus === 'stale').length;
-    const noData   = serviceCards.filter(c => c.worstStatus === 'no-data').length;
-    return { ok, warnings, errors, stale, noData };
-  }, [serviceCards]);
+  const allRows = useMemo(() => buildRows(services, clients, latestPerServiceSource), [services, clients, latestPerServiceSource]);
+  const problemsByClient = useMemo(() => {
+    const m = new Map<string, number>();
+    for (const r of allRows) if (needsAttention(r)) for (const k of ['all', r.client?.id ?? '']) m.set(k, (m.get(k) ?? 0) + 1);
+    return m;
+  }, [allRows]);
 
   const outdatedScripts = useMemo(() => {
     if (Object.keys(latestVersions).length === 0) return [];
@@ -596,32 +565,22 @@ export function TelemetryDashboard({ services, clients, focus }: Props) {
     })();
   }, [latestVersions, outdatedScripts.length]);
 
-  const filteredCards = useMemo(() => {
-    let list = serviceCards;
-    if (clientFilter !== 'all') list = list.filter(c => c.client?.id === clientFilter);
-    if (search) {
-      const q = search.toLowerCase();
-      list = list.filter(c =>
-        (c.svc?.name || '').toLowerCase().includes(q) ||
-        (c.svc?.business_name || '').toLowerCase().includes(q) ||
-        (c.client?.company_name || '').toLowerCase().includes(q)
-      );
-    }
-    if (statusFilter !== 'all') {
-      list = list.filter(c => {
-        if (statusFilter === 'stale') return c.worstStatus === 'stale';
-        return c.worstStatus === statusFilter;
-      });
-    }
-    return list;
-  }, [serviceCards, clientFilter, search, statusFilter]);
+  const clientRows = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return allRows.filter(r => scopedIds.has(r.serviceId) &&
+      (!q || [r.svc.name, r.name, r.client?.company_name ?? ''].some(t => t.toLowerCase().includes(q))));
+  }, [allRows, scopedIds, search]);
+  const problemRows = clientRows.filter(needsAttention);
+  const attention = useMemo(() => [...buildAttention(tickets, allRows), ...failedWithoutTicket(weekBackups, tickets, services.filter(s => s.status === 'Active'))]
+    .filter(i => clientFilter === 'all' || i.clientId === clientFilter)
+    .sort((a, b) => b.since.localeCompare(a.since)), [tickets, allRows, weekBackups, services, clientFilter]);
+  const week = useMemo(() => backupWeek(weekBackups.filter(b => scopedIds.has(b.service_id))), [weekBackups, scopedIds]);
+  const scopedOutdated = outdatedScripts.filter(o => scopedIds.has(o.serviceId)).length;
+  const backupTickets = attention.filter(i => i.target === 'backups').length;
+  const pickAttention = (i: AttentionItem) => { if (i.serviceId) goTo(i.serviceId, i.target); };
 
   const filteredLog = useMemo(() => {
-    let list = heartbeats;
-    if (clientFilter !== 'all') {
-      const svcIds = new Set(services.filter(s => s.client_id === clientFilter).map(s => s.id));
-      list = list.filter(h => svcIds.has(h.service_id));
-    }
+    let list = heartbeats.filter(h => scopedIds.has(h.service_id));
     if (search) {
       const q = search.toLowerCase();
       list = list.filter(h => {
@@ -629,337 +588,147 @@ export function TelemetryDashboard({ services, clients, focus }: Props) {
         return name.includes(q) || h.source.toLowerCase().includes(q) || (h.message || '').toLowerCase().includes(q);
       });
     }
-    if (statusFilter === 'stale') {
-      list = list.filter(h => isHbStale(h));
-    } else if (statusFilter !== 'all') {
-      list = list.filter(h => h.status === statusFilter);
-    }
+    if (onlyProblems) list = list.filter(h => normStatus(h.status) !== 'ok');
     return list;
-  }, [heartbeats, clientFilter, search, statusFilter]);
-
-  const timeAgo = (dateStr: string) => {
-    const diff = Date.now() - new Date(dateStr).getTime();
-    const mins = Math.floor(diff / 60000);
-    if (mins < 1) return 'just now';
-    if (mins < 60) return `${mins}m ago`;
-    const hours = Math.floor(mins / 60);
-    if (hours < 24) return `${hours}h ago`;
-    return `${Math.floor(hours / 24)}d ago`;
-  };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [heartbeats, scopedIds, search, onlyProblems]);
 
   const deleteOld = async () => {
-    if (!confirm('Delete heartbeats older than 7 days?')) return;
+    if (!confirm('¿Borrar los informes de más de 7 días? No se pueden recuperar.')) return;
     const cutoff = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString();
     await supabase.from('service_heartbeats').delete().lt('received_at', cutoff);
     load();
   };
 
-  const statusDot = (status: string, stale: boolean) => {
-    if (stale) return 'bg-gray-300';
-    const s = normalizeStatus(status);
-    if (s === 'ok') return 'bg-emerald-500';
-    if (s === 'warning') return 'bg-amber-500';
-    return 'bg-red-500';
-  };
-
   const statusIcon = (status: string, isStale: boolean) => {
     if (isStale) return <Clock className="w-4 h-4 text-gray-400" />;
-    const s = normalizeStatus(status);
+    const s = normStatus(status);
     if (s === 'ok') return <CheckCircle2 className="w-4 h-4 text-emerald-500" />;
     if (s === 'warning') return <AlertTriangle className="w-4 h-4 text-amber-500" />;
     return <AlertTriangle className="w-4 h-4 text-red-500" />;
   };
 
+  const renderDetail = (row: EquipmentRow) => (
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center gap-2">
+        <CardIdentityHeader sources={row.sources} />
+        <div className="ml-auto flex flex-wrap gap-2">
+          <button onClick={() => setMetricsModal({ serviceId: row.serviceId, name: row.name })} className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-[13px] text-slate-700 hover:border-slate-300">
+            <TrendingUp className="h-3.5 w-3.5" aria-hidden="true" /> Historial
+          </button>
+          <button onClick={() => setBackupModal({ serviceId: row.serviceId, name: row.name })} className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-[13px] text-slate-700 hover:border-slate-300">
+            <HardDrive className="h-3.5 w-3.5" aria-hidden="true" /> Respaldos
+          </button>
+        </div>
+      </div>
+      {row.sources.length === 0 && <p className="text-sm text-slate-600">Nunca llegó un informe de este equipo.</p>}
+      {row.sources.map(hb => {
+        const p = (hb.payload ?? {}) as Record<string, unknown>;
+        const st = normStatus(hb.status);
+        return (
+          <div key={hb.id}>
+            <div className="flex items-center gap-2 text-[13px] text-slate-500">
+              <SourceIcon source={hb.source} />
+              <span className="font-medium text-slate-700">{hb.source}</span>
+              <span>hace {agoEs(hb.received_at).replace('recién', 'instantes')}</span>
+              {st !== 'ok' && <span className={`font-medium ${st === 'warning' ? 'text-amber-700' : 'text-red-700'}`}>{st === 'warning' ? 'Advertencia' : 'Error'}</span>}
+            </div>
+            <MetricChips hb={hb} latestVersions={latestVersions} />
+            {hb.source === 'system-health' && Array.isArray(p.disk_smart) && p.disk_smart.length > 0 && <DiskSmartPanel disks={p.disk_smart as DiskSmartEntry[]} />}
+            {hb.source === 'system-health' && Array.isArray(p.disk_raid) && p.disk_raid.length > 0 && <DiskRaidPanel volumes={p.disk_raid as DiskRaidEntry[]} />}
+          </div>
+        );
+      })}
+    </div>
+  );
+
   return (
     <>
-    <div className="space-y-6">
-      {/* Header */}
-      <div className="flex items-start justify-between flex-wrap gap-4">
-        <div>
-          <h2 className="text-2xl font-bold text-gray-900">Telemetry & Heartbeats</h2>
-          <p className="text-sm text-gray-600 mt-1">Monitor incoming data from your automation scripts.</p>
-        </div>
-        <div className="flex gap-2">
-          <button onClick={deleteOld}
-            className="flex items-center gap-2 text-gray-600 hover:text-red-600 border border-gray-300 hover:border-red-300 px-3 py-2 rounded-lg text-sm transition-colors">
-            <Trash2 className="w-4 h-4" /> Purge 7d+
-          </button>
-          <button onClick={load}
-            className="flex items-center gap-2 bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded-lg text-sm font-medium transition-colors">
-            <RefreshCw className="w-4 h-4" /> Refresh
-          </button>
-        </div>
-      </div>
-
-      {/* Stats */}
-      <div className="grid grid-cols-3 md:grid-cols-6 gap-3">
-        <StatBadge label="Todos" value={stats.ok + stats.warnings + stats.errors + stats.stale + stats.noData} color="blue" onClick={() => { setStatusFilter('all'); setViewMode('cards'); }} active={statusFilter === 'all'} />
-        <StatBadge label="Healthy" value={stats.ok} color="emerald" onClick={() => { setStatusFilter(statusFilter === 'ok' ? 'all' : 'ok'); setViewMode('cards'); }} active={statusFilter === 'ok'} />
-        <StatBadge label="Warnings" value={stats.warnings} color="amber" onClick={() => { setStatusFilter(statusFilter === 'warning' ? 'all' : 'warning'); setViewMode('cards'); }} active={statusFilter === 'warning'} />
-        <StatBadge label="Errors" value={stats.errors} color="red" onClick={() => { setStatusFilter(statusFilter === 'error' ? 'all' : 'error'); setViewMode('cards'); }} active={statusFilter === 'error'} />
-        <StatBadge label="Stale" value={stats.stale} color="gray" onClick={() => { setStatusFilter(statusFilter === 'stale' ? 'all' : 'stale'); setViewMode('cards'); }} active={statusFilter === 'stale'} />
-        <StatBadge label="No Data" value={stats.noData} color="slate" onClick={() => { setStatusFilter(statusFilter === 'no-data' ? 'all' : 'no-data'); setViewMode('cards'); }} active={statusFilter === 'no-data'} />
-      </div>
-
-      {/* Outdated scripts banner */}
-      {outdatedScripts.length > 0 && (() => {
-        const critical = outdatedScripts.filter(s => s.critical);
-        const minor    = outdatedScripts.filter(s => !s.critical);
-        const visibleMinor = outdatedExpanded ? minor : [];
-        const chip = ({ serviceId, serviceName, clientName, source, current, latest, critical: isCrit }: typeof outdatedScripts[0]) => (
-          <div
-            key={`${serviceId}-${source}`}
-            title={`${clientName ? clientName + ' · ' : ''}${serviceName} · ${source}: ${current} → ${latest}`}
-            className={`flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs border cursor-default ${isCrit ? 'bg-red-50 border-red-200' : 'bg-white border-amber-200'}`}
-          >
-            {clientName && <span className="text-gray-500 truncate max-w-[80px]">{clientName}</span>}
-            {clientName && <span className="text-gray-300">·</span>}
-            <span className="font-medium text-gray-800 truncate max-w-[100px]">{serviceName}</span>
-            <span className="text-gray-400">·</span>
-            <span className={`font-mono ${isCrit ? 'text-red-700' : 'text-amber-700'}`}>{source}</span>
-            <span className="text-gray-400">·</span>
-            <span className="text-gray-400 line-through">{current}</span>
-            <span className="text-gray-400">→</span>
-            <span className="text-emerald-700 font-semibold">{latest}</span>
-          </div>
-        );
-        return (
-          <div className="bg-amber-50 border border-amber-200 rounded-xl px-4 py-3 space-y-2">
-            <div className="flex items-center gap-2 flex-wrap">
-              <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
-              <span className="text-sm font-semibold text-amber-800">
-                {outdatedScripts.length} script{outdatedScripts.length !== 1 ? 's' : ''} outdated
-              </span>
-              {critical.length > 0 && (
-                <span className="text-xs bg-red-100 text-red-700 font-medium px-2 py-0.5 rounded-full">
-                  {critical.length} crítico{critical.length !== 1 ? 's' : ''} (2+ versiones)
-                </span>
-              )}
-              {yesterdayOutdated !== null && (() => {
-                const delta = yesterdayOutdated - outdatedScripts.length;
-                if (delta === 0) return null;
-                return (
-                  <span className={`text-xs font-medium px-2 py-0.5 rounded-full ${delta > 0 ? 'bg-emerald-100 text-emerald-700' : 'bg-red-100 text-red-700'}`}>
-                    {delta > 0 ? `↓ ${delta} less than yesterday` : `↑ ${Math.abs(delta)} more than yesterday`}
-                  </span>
-                );
-              })()}
-            </div>
-            {critical.length > 0 && (
-              <div className="flex flex-wrap gap-2">
-                {critical.map(chip)}
-              </div>
-            )}
-            {minor.length > 0 && (
-              <div>
-                <button
-                  onClick={() => setOutdatedExpanded(v => !v)}
-                  className="flex items-center gap-1 text-xs text-amber-700 hover:text-amber-900 font-medium"
-                >
-                  {outdatedExpanded ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
-                  {outdatedExpanded ? 'Ocultar' : `Ver ${minor.length} más (un step atrás)`}
+    <div className="space-y-5">
+      <div className="flex flex-wrap items-center gap-3">
+        <h2 className="text-2xl font-semibold tracking-tight text-slate-900">Telemetría</h2>
+        {loadedAt && <span className="text-sm text-slate-500">Actualizado {new Date(loadedAt).toLocaleTimeString('es-UY', { hour: '2-digit', minute: '2-digit', hour12: false })}</span>}
+        <div className="flex w-full flex-wrap items-center gap-2 lg:ml-auto lg:w-auto">
+          {(viewMode === 'cards' || viewMode === 'log' || viewMode === 'backups') && (
+            <div className="relative w-full sm:w-60">
+              <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" aria-hidden="true" />
+              <input type="text" value={search} onChange={e => setSearch(e.target.value)} aria-label="Buscar"
+                placeholder={viewMode === 'backups' ? 'Buscar equipo o trabajo' : 'Buscar equipo'}
+                className="w-full rounded-xl border border-slate-200 bg-white py-2 pl-9 pr-8 text-sm outline-none focus:border-cyan-600" />
+              {search && (
+                <button type="button" onClick={() => setSearch('')} aria-label="Borrar la búsqueda" className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-1 text-slate-400 hover:text-slate-700">
+                  <X className="h-3.5 w-3.5" aria-hidden="true" />
                 </button>
-                {outdatedExpanded && (
-                  <div className="flex flex-wrap gap-2 mt-2">
-                    {visibleMinor.map(chip)}
-                  </div>
-                )}
-              </div>
-            )}
-          </div>
-        );
-      })()}
-
-      {/* Filters + view toggle */}
-      <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:gap-3">
-        {(viewMode === 'cards' || viewMode === 'log') && (
-          <div className="flex items-center gap-2 flex-1 min-w-0">
-            <div className="relative flex-1 max-w-xs">
-              <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400" />
-              <input type="text" value={search} onChange={e => setSearch(e.target.value)}
-                placeholder="Search service, client..."
-                className="w-full pl-9 pr-3 py-2 border border-gray-300 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 outline-none" />
+              )}
             </div>
-            <select value={clientFilter} onChange={e => setClientFilter(e.target.value)}
-              className="px-3 py-2 border border-gray-300 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 outline-none bg-white">
-              <option value="all">— Todos los clientes —</option>
-              {clients.filter(c => c.status === 'Active').map(c => (
-                <option key={c.id} value={c.id}>{c.company_name}</option>
-              ))}
-            </select>
-          </div>
-        )}
-        <div className="overflow-x-auto sm:ml-auto shrink-0">
-          <div className="inline-flex rounded-lg border border-gray-200 p-0.5 bg-gray-50 whitespace-nowrap">
-            <button onClick={() => setViewMode('cards')}
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium transition-colors ${viewMode === 'cards' ? 'bg-white text-blue-600 shadow-sm' : 'text-gray-500 hover:text-gray-700'}`}>
-              <LayoutGrid className="w-3.5 h-3.5" /> Cards
-            </button>
-            <button onClick={() => setViewMode('log')}
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium transition-colors ${viewMode === 'log' ? 'bg-white text-blue-600 shadow-sm' : 'text-gray-500 hover:text-gray-700'}`}>
-              <List className="w-3.5 h-3.5" /> Log
-            </button>
-            <button onClick={() => setViewMode('backups')}
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium transition-colors ${viewMode === 'backups' ? 'bg-white text-blue-600 shadow-sm' : 'text-gray-500 hover:text-gray-700'}`}>
-              <HardDrive className="w-3.5 h-3.5" /> Backups
-            </button>
-            <button onClick={() => setViewMode('acl')}
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium transition-colors ${viewMode === 'acl' ? 'bg-white text-blue-600 shadow-sm' : 'text-gray-500 hover:text-gray-700'}`}>
-              <Users className="w-3.5 h-3.5" /> ACL
-            </button>
-            <button onClick={() => setViewMode('sessions')}
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium transition-colors ${viewMode === 'sessions' ? 'bg-white text-blue-600 shadow-sm' : 'text-gray-500 hover:text-gray-700'}`}>
-              <Monitor className="w-3.5 h-3.5" /> Sesiones
-            </button>
-            <button onClick={() => setViewMode('wifi')}
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium transition-colors ${viewMode === 'wifi' ? 'bg-white text-blue-600 shadow-sm' : 'text-gray-500 hover:text-gray-700'}`}>
-              <Wifi className="w-3.5 h-3.5" /> Wi-Fi
-            </button>
-            <button onClick={() => setViewMode('routers')}
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium transition-colors ${viewMode === 'routers' ? 'bg-white text-blue-600 shadow-sm' : 'text-gray-500 hover:text-gray-700'}`}>
-              <Lock className="w-3.5 h-3.5" /> Routers
-            </button>
-            <button onClick={() => setViewMode('updates')}
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium transition-colors ${viewMode === 'updates' ? 'bg-white text-blue-600 shadow-sm' : 'text-gray-500 hover:text-gray-700'}`}>
-              <Download className="w-3.5 h-3.5" /> Actualizaciones
-            </button>
-            <button onClick={() => setViewMode('rejects')}
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium transition-colors ${viewMode === 'rejects' ? 'bg-white text-blue-600 shadow-sm' : 'text-gray-500 hover:text-gray-700'}`}>
-              <Inbox className="w-3.5 h-3.5" /> Envíos
-            </button>
-          </div>
+          )}
+          <ClientPicker clients={clients.filter(c => c.status === 'Active')} value={clientFilter} problems={problemsByClient}
+            onChange={id => { setClientFilter(id); setShowAllBackups(false); setOpenId(null); }} />
+          <button onClick={load} disabled={loading}
+            className="flex items-center gap-2 rounded-xl bg-[#0B192C] px-4 py-2 text-sm font-medium text-white hover:bg-slate-800 disabled:opacity-60">
+            <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} aria-hidden="true" /> Actualizar
+          </button>
+          <details className="relative">
+            <summary aria-label="Más acciones" className="flex cursor-pointer list-none items-center rounded-xl border border-slate-200 bg-white p-2.5 text-slate-500 hover:text-slate-900 [&::-webkit-details-marker]:hidden">
+              <MoreHorizontal className="h-4 w-4" aria-hidden="true" />
+            </summary>
+            <div className="absolute right-0 z-30 mt-1.5 w-64 rounded-xl border border-slate-200 bg-white p-1 shadow-lg">
+              <button onClick={deleteOld} className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-sm text-red-700 hover:bg-red-50">
+                <Trash2 className="h-4 w-4" aria-hidden="true" /> Borrar informes de más de 7 días
+              </button>
+            </div>
+          </details>
         </div>
       </div>
 
-      {loading ? (
-        <div className="text-center py-12 text-gray-500">Loading heartbeats...</div>
-      ) : viewMode === 'cards' ? (
-        /* ── CARDS VIEW ── */
-        filteredCards.length === 0 ? (
-          <div className="bg-white rounded-xl border border-gray-200 p-12 text-center">
-            <Activity className="w-12 h-12 text-gray-300 mx-auto mb-3" />
-            <p className="text-gray-500 font-medium">No heartbeats received yet</p>
-          </div>
-        ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
-            {filteredCards.map(({ serviceId, svc, client, sources, worstStatus, latest }) => {
-              const slevel = cardStaleLevel(latest);
-              return (
-              <div key={serviceId} className={`rounded-xl border overflow-hidden ${
-                slevel === 'dead'        ? 'bg-orange-50/40 border-orange-300 border-l-4 border-l-orange-500' :
-                slevel === 'warn'        ? 'bg-yellow-50/30 border-yellow-300 border-l-4 border-l-yellow-400' :
-                worstStatus === 'error'  ? 'bg-white border-red-200' :
-                worstStatus === 'warning'? 'bg-white border-amber-200' :
-                worstStatus === 'stale'  ? 'bg-white border-gray-200' :
-                worstStatus === 'no-data'? 'bg-slate-50 border-slate-200 border-dashed' : 'bg-white border-gray-200'
-              }`}>
-                {/* Card header */}
-                <div className={`px-4 py-3 border-b flex items-start justify-between gap-2 ${
-                  worstStatus === 'error' ? 'bg-red-50 border-red-100' :
-                  worstStatus === 'warning' ? 'bg-amber-50 border-amber-100' :
-                  worstStatus === 'stale' ? 'bg-gray-50 border-gray-100' :
-                  worstStatus === 'no-data' ? 'bg-slate-100 border-slate-200' : 'bg-gray-50 border-gray-100'
-                }`}>
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-2">
-                      <span className={`w-2.5 h-2.5 rounded-full shrink-0 ${statusDot(worstStatus, worstStatus === 'stale')}`} />
-                      <span className="font-semibold text-gray-900 text-sm truncate">
-                        {svc?.business_name || svc?.name || serviceId.slice(0, 8)}
-                      </span>
-                    </div>
-                    {client && <div className="text-xs text-gray-500 mt-0.5 ml-4">{client.company_name}</div>}
-                    <CardIdentityHeader sources={sources} />
-                  </div>
-                  <div className="flex items-center gap-2 shrink-0">
-                    {latest && (
-                      <span className="text-xs text-gray-400 whitespace-nowrap">{timeAgo(latest.received_at)}</span>
-                    )}
-                    <button
-                      onClick={() => setMetricsModal({ serviceId, name: svc?.business_name || svc?.name || serviceId.slice(0, 8) })}
-                      className="p-1 rounded hover:bg-white/70 text-gray-400 hover:text-blue-600 transition-colors"
-                      title="Ver historial de métricas"
-                    >
-                      <TrendingUp className="w-3.5 h-3.5" />
-                    </button>
-                    <button
-                      onClick={() => setBackupModal({ serviceId, name: svc?.business_name || svc?.name || serviceId.slice(0, 8) })}
-                      className="p-1 rounded hover:bg-white/70 text-gray-400 hover:text-emerald-600 transition-colors"
-                      title="Ver historial de backups"
-                    >
-                      <HardDrive className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                </div>
+      <nav aria-label="Secciones de Telemetría" className="overflow-x-auto border-b border-slate-200">
+        <div className="flex gap-1 whitespace-nowrap">
+          {TABS.map(t => (
+            <button key={t.id} type="button" onClick={() => setViewMode(t.id)} aria-current={viewMode === t.id ? 'page' : undefined}
+              className={`border-b-2 px-3.5 py-2 text-sm ${viewMode === t.id ? 'border-cyan-600 font-semibold text-slate-900' : 'border-transparent text-slate-500 hover:text-slate-900'}`}>
+              {t.label}
+              {t.id === 'backups' && backupTickets > 0 && <span className="ml-1.5 rounded-md bg-red-50 px-1.5 text-xs font-medium text-red-700">{backupTickets}</span>}
+            </button>
+          ))}
+        </div>
+      </nav>
 
-                {/* Stale banner */}
-                {slevel === 'dead' && latest && (
-                  <div className="px-4 py-2.5 bg-orange-50 border-b border-orange-200 flex flex-col gap-1.5">
-                    <div className="flex items-center gap-1.5 text-xs font-semibold text-orange-700">
-                      <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-                      Script caído o desconectado — sin datos hace más de 72 hs
-                    </div>
-                    <div className="flex flex-wrap gap-x-4 gap-y-0.5 text-[11px] text-orange-600">
-                      <span><span className="text-orange-400">Última señal:</span> {new Date(latest.received_at).toLocaleString('es-UY', { dateStyle: 'short', timeStyle: 'short' })}</span>
-                      <span><span className="text-orange-400">Source:</span> {latest.source}</span>
-                      {(latest.payload as Record<string, unknown>)?.script_version != null && (
-                        <span><span className="text-orange-400">v</span> {String((latest.payload as Record<string, unknown>).script_version)}</span>
-                      )}
-                    </div>
-                  </div>
-                )}
-                {slevel === 'warn' && (
-                  <div className="px-4 py-2 bg-yellow-50 border-b border-yellow-200 flex items-center gap-1.5 text-xs font-medium text-yellow-700">
-                    <Clock className="w-3.5 h-3.5 shrink-0" />
-                    Sin datos hace más de 24 hs — verificar script o conexión
-                  </div>
-                )}
-
-                {/* Sources */}
-                <div className="divide-y divide-gray-100">
-                  {worstStatus === 'no-data' && (
-                    <div className="px-4 py-3 text-xs text-slate-400 italic">No heartbeat received yet</div>
-                  )}
-                  {sources.map(hb => {
-                    const stale = isHbStale(hb);
-                    return (
-                      <div key={hb.id} className={`px-4 py-2.5 ${stale ? 'opacity-50' : ''}`}>
-                        <div className="flex items-center justify-between gap-2">
-                          <div className="flex items-center gap-1.5 text-xs text-gray-500">
-                            <SourceIcon source={hb.source} />
-                            <span className="font-mono font-medium">{hb.source}</span>
-                            {stale && <span className="text-gray-400 text-[10px]">(stale)</span>}
-                          </div>
-                          <div className="flex items-center gap-1">
-                            <span className={`w-1.5 h-1.5 rounded-full ${statusDot(hb.status, stale)}`} />
-                            <span className={`text-[11px] font-semibold ${
-                              stale ? 'text-gray-400' :
-                              normalizeStatus(hb.status) === 'ok' ? 'text-emerald-700' :
-                              normalizeStatus(hb.status) === 'warning' ? 'text-amber-700' : 'text-red-700'
-                            }`}>{stale ? 'stale' : hb.status}</span>
-                          </div>
-                        </div>
-                        <MetricChips hb={hb} latestVersions={latestVersions} />
-                        {hb.source === 'system-health' && Array.isArray((hb.payload as Record<string,unknown>)?.disk_smart) && ((hb.payload as Record<string,unknown>).disk_smart as DiskSmartEntry[]).length > 0 && (
-                          <DiskSmartPanel disks={(hb.payload as Record<string,unknown>).disk_smart as DiskSmartEntry[]} />
-                        )}
-                        {hb.source === 'system-health' && Array.isArray((hb.payload as Record<string,unknown>)?.disk_raid) && ((hb.payload as Record<string,unknown>).disk_raid as DiskRaidEntry[]).length > 0 && (
-                          <DiskRaidPanel volumes={(hb.payload as Record<string,unknown>).disk_raid as DiskRaidEntry[]} />
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
+      {viewMode === 'cards' ? (
+        <div className="grid items-start gap-5 xl:grid-cols-[minmax(0,1fr)_340px]">
+          <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white">
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-2 border-b border-slate-100 px-5 py-3">
+              <h3 className="text-base font-semibold text-slate-900">Equipos</h3>
+              <div className="ml-auto flex rounded-lg bg-slate-100 p-0.5 text-[13px]" role="group" aria-label="Qué equipos mostrar">
+                {[{ on: false, label: `Todos ${clientRows.length}` }, { on: true, label: `Para mirar ${problemRows.length}` }].map(o => (
+                  <button key={o.label} type="button" onClick={() => setOnlyProblems(o.on)} aria-pressed={onlyProblems === o.on}
+                    className={`rounded-md px-3 py-1 ${onlyProblems === o.on ? 'bg-white font-semibold text-slate-900 shadow-sm' : 'text-slate-500 hover:text-slate-900'}`}>{o.label}</button>
+                ))}
               </div>
-              );
-            })}
-          </div>
-        )
-      ) : viewMode === 'backups' || viewMode === 'acl' || viewMode === 'sessions' || viewMode === 'wifi' || viewMode === 'routers' || viewMode === 'updates' || viewMode === 'rejects' ? null : (
+            </div>
+            {loading || backfill === null ? (
+              <p className="px-5 py-12 text-center text-sm text-slate-500">Cargando…</p>
+            ) : (onlyProblems ? problemRows : clientRows).length === 0 ? (
+              <p className="px-5 py-12 text-center text-sm text-slate-600">{onlyProblems && clientRows.length ? 'Todo bien: ningún equipo para mirar.' : 'No hay equipos con esa búsqueda.'}</p>
+            ) : (
+              <EquipmentList rows={onlyProblems ? problemRows : clientRows} openId={openId} onOpen={setOpenId} renderDetail={renderDetail} />
+            )}
+          </section>
+          {!loading && backfill !== null && (
+            <div className="grid gap-5 md:grid-cols-2 xl:grid-cols-1">
+              <AttentionPanel items={attention} clientName={id => (clientFilter === 'all' ? clients.find(c => c.id === id)?.company_name ?? '' : '')} onPick={pickAttention}
+                outdated={scopedOutdated} outdatedDelta={clientFilter === 'all' && yesterdayOutdated !== null ? yesterdayOutdated - outdatedScripts.length : null} onOutdated={() => setViewMode('updates')} />
+              <BackupWeekPanel days={week} onOpen={() => setViewMode('backups')} />
+            </div>
+          )}
+        </div>
+      ) : viewMode !== 'log' ? null : loading ? (
+        <div className="py-12 text-center text-sm text-slate-500">Cargando…</div>
+      ) : (
         /* ── LOG VIEW ── */
         filteredLog.length === 0 ? (
           <div className="bg-white rounded-xl border border-gray-200 p-12 text-center">
             <Activity className="w-12 h-12 text-gray-300 mx-auto mb-3" />
-            <p className="text-gray-500 font-medium">No entries match your filters</p>
+            <p className="text-gray-500 font-medium">Ningún informe con esos filtros</p>
           </div>
         ) : (
           <div className="bg-white rounded-xl border border-gray-200 overflow-hidden">
@@ -968,11 +737,11 @@ export function TelemetryDashboard({ services, clients, focus }: Props) {
                 <thead className="bg-gray-50 border-b border-gray-200">
                   <tr>
                     <th className="text-left px-4 py-3 font-medium text-gray-600 w-8"></th>
-                    <th className="text-left px-4 py-3 font-medium text-gray-600">Service</th>
-                    <th className="text-left px-4 py-3 font-medium text-gray-600">Source</th>
-                    <th className="text-left px-4 py-3 font-medium text-gray-600">Status</th>
-                    <th className="text-left px-4 py-3 font-medium text-gray-600">Message</th>
-                    <th className="text-left px-4 py-3 font-medium text-gray-600">Received</th>
+                    <th className="text-left px-4 py-3 font-medium text-gray-600">Equipo</th>
+                    <th className="text-left px-4 py-3 font-medium text-gray-600">Fuente</th>
+                    <th className="text-left px-4 py-3 font-medium text-gray-600">Estado</th>
+                    <th className="text-left px-4 py-3 font-medium text-gray-600">Mensaje</th>
+                    <th className="text-left px-4 py-3 font-medium text-gray-600">Llegó</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-gray-100">
@@ -1002,22 +771,22 @@ export function TelemetryDashboard({ services, clients, focus }: Props) {
                               {statusIcon(hb.status, stale)}
                               <span className={`text-xs font-medium ${
                                 stale ? 'text-gray-400' :
-                                hb.status === 'ok' ? 'text-emerald-700' :
+                                normStatus(hb.status) === 'ok' ? 'text-emerald-700' :
                                 hb.status === 'warning' ? 'text-amber-700' : 'text-red-700'
-                              }`}>{stale ? 'Stale' : hb.status.toUpperCase()}</span>
+                              }`}>{stale ? 'Viejo' : normStatus(hb.status) === 'ok' ? 'Bien' : hb.status === 'warning' ? 'Advertencia' : 'Error'}</span>
                             </div>
                           </td>
                           <td className="px-4 py-3 text-gray-600 max-w-xs truncate">{hb.message || '--'}</td>
-                          <td className="px-4 py-3 text-gray-500 text-xs whitespace-nowrap">{timeAgo(hb.received_at)}</td>
+                          <td className="px-4 py-3 text-gray-500 text-xs whitespace-nowrap">{agoEs(hb.received_at)}</td>
                         </tr>
                         {expanded && (
                           <tr className="bg-slate-50">
                             <td colSpan={6} className="px-6 py-4">
                               <div className="mb-3">
-                                <div className="text-xs font-medium text-gray-500 uppercase tracking-wider mb-2">Metrics</div>
+                                <div className="text-xs font-medium text-gray-500 uppercase tracking-wider mb-2">Datos</div>
                                 <MetricChips hb={hb} latestVersions={latestVersions} />
                               </div>
-                              <div className="text-xs font-medium text-gray-500 uppercase tracking-wider mb-2">Raw Payload</div>
+                              <div className="text-xs font-medium text-gray-500 uppercase tracking-wider mb-2">Informe completo</div>
                               <pre className="bg-gray-900 text-gray-100 rounded-lg p-4 text-xs overflow-x-auto max-h-48 font-mono">
                                 {JSON.stringify(hb.payload, null, 2)}
                               </pre>
@@ -1035,7 +804,7 @@ export function TelemetryDashboard({ services, clients, focus }: Props) {
             </div>
             {filteredLog.length > 100 && (
               <div className="border-t border-gray-200 px-4 py-3 text-sm text-gray-500 text-center">
-                Showing 100 of {filteredLog.length} entries
+                Se muestran 100 de {filteredLog.length}
               </div>
             )}
           </div>
@@ -1045,25 +814,8 @@ export function TelemetryDashboard({ services, clients, focus }: Props) {
       {/* Backup History */}
       {viewMode === 'backups' && <div className="space-y-4">
         <div className="flex items-start justify-between flex-wrap gap-4">
-          <div className="flex items-center gap-2">
-            <HardDrive className="w-5 h-5 text-gray-500" />
-            <div>
-              <h2 className="text-xl font-bold text-gray-900">Backup History</h2>
-              <p className="text-sm text-gray-600 mt-0.5">All backup reports received from your scripts.</p>
-            </div>
-          </div>
+          <p className="text-sm text-slate-600">{clientFilter === 'all' ? 'Los últimos 200 informes de respaldo. Elegí un cliente para ver los suyos.' : 'Los últimos informes de respaldo de este cliente.'}</p>
           <div className="flex gap-2 flex-wrap items-center">
-            <select value={backupClientFilter} onChange={e => setBackupClientFilter(e.target.value)}
-              className="px-3 py-2 border border-gray-300 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 outline-none bg-white">
-              <option value="all">All clients</option>
-              {clients.map(c => <option key={c.id} value={c.id}>{c.company_name}</option>)}
-            </select>
-            <div className="relative">
-              <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400" />
-              <input type="text" value={backupSearch} onChange={e => setBackupSearch(e.target.value)}
-                placeholder="Search service, job..."
-                className="pl-9 pr-3 py-2 border border-gray-300 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 outline-none w-56" />
-            </div>
             <button
               onClick={() => { setOfflineBackupModal(true); setOfflineBackupResult(null); }}
               className="flex items-center gap-1.5 px-3 py-2 bg-slate-800 hover:bg-slate-700 text-white rounded-lg text-sm font-medium transition-colors"
@@ -1073,23 +825,28 @@ export function TelemetryDashboard({ services, clients, focus }: Props) {
           </div>
         </div>
 
-        {backupClientFilter !== 'all' && (
-          <ClientBackupSummary services={services.filter(s => s.client_id === backupClientFilter)} />
+        {clientFilter !== 'all' && (
+          <details className="group rounded-xl border border-slate-200 bg-white" key={clientFilter}>
+            <summary className="flex cursor-pointer list-none items-center gap-2 px-4 py-2.5 text-sm font-medium text-slate-700 hover:text-slate-900 [&::-webkit-details-marker]:hidden">
+              <ChevronRight className="h-4 w-4 text-slate-400 transition-transform group-open:rotate-90" aria-hidden="true" /> Cómo lo ve el cliente en su portal
+            </summary>
+            <div className="p-3 pt-0"><ClientBackupSummary services={scoped} /></div>
+          </details>
         )}
 
         {backups.length === 0 ? (
           <div className="bg-white rounded-xl border border-gray-200 p-12 text-center">
             <HardDrive className="w-12 h-12 text-gray-300 mx-auto mb-3" />
-            <p className="text-gray-500 font-medium">No backup records yet</p>
+            <p className="text-gray-500 font-medium">Sin respaldos informados</p>
           </div>
         ) : (() => {
           const filtered = backups.filter(b => {
             const svc = services.find(s => s.id === b.service_id);
-            if (backupClientFilter !== 'all' && svc?.client_id !== backupClientFilter) return false;
-            if (!backupSearch) return true;
-            const q = backupSearch.toLowerCase();
+            if (!search.trim()) return true;
+            const q = search.trim().toLowerCase();
             const name = (svc?.business_name || svc?.name || '').toLowerCase();
-            return name.includes(q) || (b.job_name || '').toLowerCase().includes(q) || b.status.includes(q);
+            const company = (clients.find(c => c.id === svc?.client_id)?.company_name || '').toLowerCase();
+            return name.includes(q) || company.includes(q) || (b.job_name || '').toLowerCase().includes(q) || b.status.includes(q);
           });
           const visible = showAllBackups ? filtered : filtered.slice(0, 25);
           return (
@@ -1098,13 +855,13 @@ export function TelemetryDashboard({ services, clients, focus }: Props) {
                 <table className="w-full text-sm">
                   <thead className="bg-gray-50 border-b border-gray-200">
                     <tr>
-                      <th className="text-left px-4 py-3 font-medium text-gray-600">Service</th>
-                      <th className="text-left px-4 py-3 font-medium text-gray-600">Client</th>
-                      <th className="text-left px-4 py-3 font-medium text-gray-600">Job</th>
-                      <th className="text-left px-4 py-3 font-medium text-gray-600">Status</th>
-                      <th className="text-left px-4 py-3 font-medium text-gray-600">Size</th>
-                      <th className="text-left px-4 py-3 font-medium text-gray-600">Duration</th>
-                      <th className="text-left px-4 py-3 font-medium text-gray-600">Date</th>
+                      <th className="text-left px-4 py-3 font-medium text-gray-600">Equipo</th>
+                      <th className="text-left px-4 py-3 font-medium text-gray-600">Cliente</th>
+                      <th className="text-left px-4 py-3 font-medium text-gray-600">Trabajo</th>
+                      <th className="text-left px-4 py-3 font-medium text-gray-600">Estado</th>
+                      <th className="text-left px-4 py-3 font-medium text-gray-600">Tamaño</th>
+                      <th className="text-left px-4 py-3 font-medium text-gray-600">Duración</th>
+                      <th className="text-left px-4 py-3 font-medium text-gray-600">Fecha</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-gray-100">
@@ -1128,7 +885,7 @@ export function TelemetryDashboard({ services, clients, focus }: Props) {
                               b.status === 'warning' ? 'text-amber-600' : 'text-emerald-600'
                             }`}>
                               <span className={`w-1.5 h-1.5 rounded-full ${b.status === 'failed' ? 'bg-red-500' : b.status === 'warning' ? 'bg-amber-500' : 'bg-emerald-500'}`} />
-                              {b.status.toUpperCase()}
+                              {b.status === 'failed' ? 'Falló' : b.status === 'warning' ? 'Advertencia' : 'Bien'}
                             </span>
                           </td>
                           <td className="px-4 py-3 text-gray-500 text-xs">{b.size_bytes != null ? formatBytes(b.size_bytes) : '—'}</td>
@@ -1146,7 +903,7 @@ export function TelemetryDashboard({ services, clients, focus }: Props) {
               {filtered.length > 25 && (
                 <div className="border-t border-gray-200 px-4 py-3 text-center">
                   <button onClick={() => setShowAllBackups(!showAllBackups)} className="text-sm text-blue-600 hover:underline">
-                    {showAllBackups ? 'Show less' : `Show all ${filtered.length} records`}
+                    {showAllBackups ? 'Ver menos' : `Ver los ${filtered.length}`}
                   </button>
                 </div>
               )}
@@ -1156,14 +913,14 @@ export function TelemetryDashboard({ services, clients, focus }: Props) {
       </div>}
 
       {/* NAS SMB Access Control */}
-      {viewMode === 'acl' && aclSnapshots.length === 0 && (
+      {viewMode === 'acl' && !aclSnapshots.some(a => scopedIds.has(a.service_id)) && (
         <div className="bg-white rounded-xl border border-gray-200 p-12 text-center">
           <Users className="w-12 h-12 text-gray-300 mx-auto mb-3" />
-          <p className="text-gray-500 font-medium">Sin snapshots ACL todavía</p>
+          <p className="text-gray-500 font-medium">Sin informes de accesos</p>
           <p className="text-gray-400 text-sm mt-1">Los scripts NAS/SMB envían reportes de acceso automáticamente.</p>
         </div>
       )}
-      {viewMode === 'acl' && aclSnapshots.length > 0 && (
+      {viewMode === 'acl' && aclSnapshots.some(a => scopedIds.has(a.service_id)) && (
         <div className="space-y-4">
           <div className="flex items-start justify-between flex-wrap gap-4">
             <div className="flex items-center gap-2">
@@ -1173,11 +930,6 @@ export function TelemetryDashboard({ services, clients, focus }: Props) {
                 <p className="text-sm text-gray-600 mt-0.5">Usuarios y permisos por carpeta compartida.</p>
               </div>
             </div>
-            <select value={aclClientFilter} onChange={e => setAclClientFilter(e.target.value)}
-              className="px-3 py-2 border border-gray-300 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 outline-none bg-white">
-              <option value="all">All services</option>
-              {services.map(s => <option key={s.id} value={s.id}>{s.business_name || s.name}</option>)}
-            </select>
           </div>
 
           <div className="bg-white rounded-xl border border-gray-200 overflow-hidden">
@@ -1192,7 +944,7 @@ export function TelemetryDashboard({ services, clients, focus }: Props) {
               </thead>
               <tbody className="divide-y divide-gray-100">
                 {aclSnapshots
-                  .filter(snap => aclClientFilter === 'all' || snap.service_id === aclClientFilter)
+                  .filter(snap => scopedIds.has(snap.service_id))
                   .map(snap => {
                     const svc = services.find(s => s.id === snap.service_id);
                     const client = clients.find(c => c.id === svc?.client_id);
@@ -1255,17 +1007,17 @@ export function TelemetryDashboard({ services, clients, focus }: Props) {
         />
       )}
 
-      {viewMode === 'wifi' && <WifiClientsView services={services} clients={clients} logoUrl={logoUrl} />}
-      {viewMode === 'routers' && <RouterSecurityView services={services} clients={clients} />}
-      {viewMode === 'updates' && <ScriptUpdatesView services={services} clients={clients} />}
-      {viewMode === 'rejects' && <IngestRejectsView services={services} clients={clients} />}
+      {viewMode === 'wifi' && <WifiClientsView services={scoped} clients={clients} logoUrl={logoUrl} />}
+      {viewMode === 'routers' && <RouterSecurityView services={scoped} clients={clients} />}
+      {viewMode === 'updates' && <ScriptUpdatesView services={scoped} clients={clients} />}
+      {viewMode === 'rejects' && <IngestRejectsView services={services} clients={clients} onlyIds={clientFilter === 'all' ? undefined : scopedIds} />}
 
       {/* Sesiones activas SMB / RDP */}
       {viewMode === 'sessions' && (() => {
         type SessionRow = { serviceId: string; serviceName: string; clientName: string; source: string; receivedAt: string; smbSessions: { user: string; machine: string }[]; rdpSessions: number };
         const rows: SessionRow[] = [];
         for (const [, hb] of latestPerServiceSource.entries()) {
-          if (hb.source !== 'system-health' && hb.source !== 'rdp') continue;
+          if (!scopedIds.has(hb.service_id) || (hb.source !== 'system-health' && hb.source !== 'rdp')) continue;
           const p = (hb.payload ?? {}) as Record<string, unknown>;
           const smbSessions = Array.isArray(p.smb_sessions) ? (p.smb_sessions as { user: string; machine: string }[]) : [];
           const rdpSessions = hb.source === 'rdp' && typeof p.sessions === 'number' ? p.sessions : 0;
@@ -1379,7 +1131,7 @@ export function TelemetryDashboard({ services, clients, focus }: Props) {
                 className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 outline-none bg-white"
               >
                 <option value="">Seleccionar servicio…</option>
-                {services.map(s => <option key={s.id} value={s.id}>{s.business_name || s.name}</option>)}
+                {scoped.map(s => <option key={s.id} value={s.id}>{[clients.find(c => c.id === s.client_id)?.company_name, s.business_name || s.name].filter(Boolean).join(' — ')}</option>)}
               </select>
             </div>
             <div>
@@ -1831,24 +1583,6 @@ function exportAclHtml(snap: AclSnapshot, serviceName: string, clientName: strin
   `;
 
   openPrintWindow(`Reporte de Accesos SMB — ${clientName || serviceName}`, bodyContent);
-}
-
-function StatBadge({ label, value, color, onClick, active }: { label: string; value: number; color: string; onClick: () => void; active: boolean }) {
-  const colors: Record<string, string> = {
-    blue: 'bg-blue-50 border-blue-200 text-blue-700',
-    emerald: 'bg-emerald-50 border-emerald-200 text-emerald-700',
-    amber: 'bg-amber-50 border-amber-200 text-amber-700',
-    red: 'bg-red-50 border-red-200 text-red-700',
-    gray: 'bg-gray-50 border-gray-200 text-gray-700',
-    slate: 'bg-slate-50 border-slate-200 text-slate-700',
-  };
-  return (
-    <button onClick={onClick}
-      className={`rounded-lg border p-3 text-left transition-all ${colors[color]} ${active ? 'ring-2 ring-offset-1 ring-blue-400' : 'hover:shadow-sm'}`}>
-      <div className="text-xl font-bold">{value}</div>
-      <div className="text-xs font-medium opacity-80">{label}</div>
-    </button>
-  );
 }
 
 function DiskRaidPanel({ volumes }: { volumes: DiskRaidEntry[] }) {

@@ -48,7 +48,7 @@ export function WifiClientsView({ services, clients, logoUrl }: { services: Serv
   const [rows, setRows] = useState<WifiClient[]>([]);
   const [owners, setOwners] = useState<DeviceOwner[]>([]);
   const [loading, setLoading] = useState(true);
-  const [serviceId, setServiceId] = useState<string>('');
+  const [pickedId, setServiceId] = useState<string>('');
   const [range, setRange] = useState<Range>('7');
   const [search, setSearch] = useState('');
 
@@ -74,7 +74,12 @@ export function WifiClientsView({ services, clients, logoUrl }: { services: Serv
 
   useEffect(() => { load(); }, [load]);
 
-  const routerIds = useMemo(() => Array.from(new Set(rows.map(r => r.service_id))), [rows]);
+  // services viene filtrado por el cliente elegido arriba: solo sus routers
+  const routerIds = useMemo(() => {
+    const ids = new Set(services.map(s => s.id));
+    return Array.from(new Set(rows.map(r => r.service_id))).filter(id => ids.has(id));
+  }, [rows, services]);
+  const serviceId = routerIds.includes(pickedId) ? pickedId : routerIds[0] ?? '';
   const svc = services.find(s => s.id === serviceId);
   const client = clients.find(c => c.id === svc?.client_id);
 
@@ -170,6 +175,10 @@ export function WifiClientsView({ services, clients, logoUrl }: { services: Serv
   };
 
   if (loading) return <div className="py-16 text-center text-sm text-gray-400">Cargando…</div>;
+
+  if (rows.length > 0 && routerIds.length === 0) {
+    return <div className="bg-white rounded-xl border border-gray-200 p-10 text-center text-sm text-gray-600">Este cliente no tiene routers que informen el Wi-Fi.</div>;
+  }
 
   if (rows.length === 0) {
     return (
