@@ -2,6 +2,7 @@ import { lazy, Suspense } from 'react';
 import { AuthProvider, useAuth } from './contexts/AuthContext';
 import { AccessPage } from './pages/AccessPage';
 
+const MfaChallenge = lazy(() => import('./components/MfaChallenge').then(m => ({ default: m.MfaChallenge })));
 const Dashboard = lazy(() => import('./components/Dashboard').then(m => ({ default: m.Dashboard })));
 const SharePage = lazy(() => import('./pages/SharePage').then(m => ({ default: m.SharePage })));
 const AclReviewPage = lazy(() => import('./pages/AclReviewPage').then(m => ({ default: m.AclReviewPage })));
@@ -11,7 +12,7 @@ const BrowsingReportPage = lazy(() => import('./pages/BrowsingReportPage').then(
 const PreferencesPage = lazy(() => import('./pages/PreferencesPage').then(m => ({ default: m.PreferencesPage })));
 
 function AppContent() {
-  const { user, loading } = useAuth();
+  const { user, loading, mfaPending } = useAuth();
 
   const path = window.location.pathname;
   const shareMatch      = path.match(/^\/share\/([a-z0-9-]+)$/i);
@@ -67,6 +68,8 @@ function AppContent() {
       </div>
     );
   }
+
+  if (user && mfaPending) return <MfaChallenge />;
 
   return user ? <Dashboard /> : <AccessPage />;
 }

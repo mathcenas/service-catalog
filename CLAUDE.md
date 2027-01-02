@@ -41,6 +41,7 @@ No hay suite de tests. Según lo que se toque:
 - Solo datos 100 % confirmados. Lo deducido (IPs, nombres de equipos de red, usuarios de sesión) queda en el panel interno.
 - El portal lee con la clave `anon`, columna por columna. Una columna nueva se agrega en `supabase/functions/_shared/shareColumns.ts` **y** en un `GRANT SELECT` de una migración.
 - El `payload` de `service_heartbeats` lo puede leer el portal del cliente. Lo interno va en una tabla propia sin permisos para `anon` (ejemplos: `published_services`, los dominios que publica cada servidor; `tailscale_peers`, los equipos que ve por Tailscale, que pueden ser de otros clientes; `legacy_agents`, restos del agente de monitoreo viejo).
+- Toda tabla nueva lleva, además de sus políticas, la restrictiva `"segundo factor"` (`mfa_ok()`, ver `20270102210000_segundo_factor.sql`): sin ella, con la contraseña sola se lee aunque el segundo factor esté activado.
 - `client_apps` ("Qué corre") se ve en el portal del cliente. Lo que detectan los scripts se muestra solo adentro hasta que alguien lo agrega.
 - Las horas (`support_hours`) vienen de TaskTracker y el cliente las ve. Importar historial viejo también cambia lo que ve.
 
