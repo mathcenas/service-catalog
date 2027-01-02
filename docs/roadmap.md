@@ -20,7 +20,7 @@ Cambios que están en `claude/security-rls-review-4ptzlh` y necesitan merge a `m
 Prioridad: 5, 7 y 2 (bajo costo, evitan los problemas más caros).
 
 **Seguridad y riesgo**
-- [ ] 1. Parches pendientes (Endpoint Central) y reinicio pendiente (`system-health`) por equipo en Red → Equipos.
+- [ ] 1. Parches pendientes (Endpoint Central) y reinicio pendiente (`system-health`) por equipo en Infraestructura → PC.
 - [ ] 2. Cuentas del NAS (reporte de usuarios del OMV) × cuentas de M365 con licencia: gente que se fue y sigue con acceso al NAS.
 - [ ] 3. Antivirus del agente × licencia de antivirus × ManageEngine: PCs sin antivirus, con otro distinto al contratado o con Defender apagado.
 - [ ] 4. Equipo nuevo en la red (MAC que el router ve por primera vez y no es de nadie conocido): aviso en el resumen diario.
@@ -43,7 +43,7 @@ Prioridad: 5, 7 y 2 (bajo costo, evitan los problemas más caros).
 Windows 10 dejó de recibir actualizaciones de seguridad en octubre de 2025.
 - [ ] `device-report`: informar si la PC puede pasar a Windows 11 (TPM 2.0, Secure Boot, procesador de la lista de
       Microsoft: Intel 8ª gen / Ryzen 2000 en adelante, RAM ≥ 8 GB, disco ≥ 64 GB) y el motivo si no puede.
-- [ ] Vista por cliente en Red → Equipos / inventario: ya en Windows 11 · lista para actualizar · necesita algo
+- [ ] Vista por cliente en Infraestructura → PC / inventario: ya en Windows 11 · lista para actualizar · necesita algo
       (activar TPM/Secure Boot en el BIOS, más RAM) · no compatible (cambiar el equipo).
 - [ ] Actualizar con Endpoint Central (Feature Update de Windows 11) por grupos: piloto de 1–2 PCs, después el resto,
       fuera de horario. Antes: respaldo del perfil y chequear programas viejos (ej. Office 2010).
@@ -55,7 +55,7 @@ Windows 10 dejó de recibir actualizaciones de seguridad en octubre de 2025.
   - PC/notebook `CLI-PC-AREANN` / `CLI-NB-AREANN` · host físico `CLI-HVNN` · VM/servidor `CLI-SRV-ROL` · VPS `CLI-VPS-ROL` · router/AP/switch `CLI-RTR-SITIO`, `CLI-AP-LUGAR`, `CLI-SW-LUGAR` · impresora/NVR `CLI-IMP-LUGAR`, `CLI-NVR`.
   - Portal: nombre del servicio = hostname; `business_name` = nombre amigable para el cliente. Respaldos: `Frecuencia · Origen → Destino`. Comentario del lease del DHCP = hostname.
   - VPS: `/opt/<cliente>/<app>/` con `docker-compose.yml`, `.env` y `data/`.
-- [ ] Marcar en Red → Equipos los nombres fuera de criterio, con el nombre sugerido (renombrar de a poco; el historial sigue por la MAC).
+- [ ] Marcar en Infraestructura → PC los nombres fuera de criterio, con el nombre sugerido (renombrar de a poco; el historial sigue por la MAC).
 
 ---
 
