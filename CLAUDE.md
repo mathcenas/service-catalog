@@ -26,7 +26,7 @@ No hay suite de tests. Según lo que se toque:
 |---|---|
 | Scripts Windows/Linux | Merge a `main`; cada equipo los baja solo cada 48 h, o a mano con `update-scripts` |
 | `config.ps1` | No se pisa: queda como `config.ps1.new`. Quien lo reemplaza entero pierde las variables del equipo |
-| MikroTik (`.rsc`) | Se pega a mano en el router |
+| MikroTik (`.rsc`) | Se pega a mano en el router. `mk-network-report` se actualiza solo cada semana en los que tienen `mk-update`: un merge a `main` les llega |
 | Funciones de Supabase | A mano, una por una, y comparar lo publicado con el repo |
 | Migraciones | Archivo en `supabase/migrations/` y aplicarla; no alcanza con el merge |
 | Web | El usuario actualiza el contenedor en su VPS |
@@ -41,6 +41,7 @@ No hay suite de tests. Según lo que se toque:
 - Solo datos 100 % confirmados. Lo deducido (IPs, nombres de equipos de red, usuarios de sesión) queda en el panel interno.
 - El portal lee con la clave `anon`, columna por columna. Una columna nueva se agrega en `supabase/functions/_shared/shareColumns.ts` **y** en un `GRANT SELECT` de una migración.
 - El `payload` de `service_heartbeats` lo puede leer el portal del cliente. Lo interno va en una tabla propia sin permisos para `anon` (ejemplos: `published_services`, los dominios que publica cada servidor; `tailscale_peers`, los equipos que ve por Tailscale, que pueden ser de otros clientes; `legacy_agents`, restos del agente de monitoreo viejo).
+- Toda tabla nueva lleva, además de sus políticas, la restrictiva `"segundo factor"` (`mfa_ok()`, ver `20270102210000_segundo_factor.sql`): sin ella, con la contraseña sola se lee aunque el segundo factor esté activado.
 - `client_apps` ("Qué corre") se ve en el portal del cliente. Lo que detectan los scripts se muestra solo adentro hasta que alguien lo agrega.
 - Las horas (`support_hours`) vienen de TaskTracker y el cliente las ve. Importar historial viejo también cambia lo que ve.
 
@@ -63,6 +64,7 @@ No hay suite de tests. Según lo que se toque:
 - **PowerShell 5.1 también tiene que andar:** no usar opciones que solo existen en la 7 (`-AsArray`). En el repo los `.ps1` van en UTF-8 sin BOM; `update-scripts` se lo agrega al instalar.
 - **Rutas de Windows como regex** (`Y:\`): escaparlas o comparar literal.
 - **Bloques para pegar en la consola:** `} else {` en la misma línea, o envolver todo en `& { ... }`. Pegado línea por línea, el `if` se corta.
+- **RouterOS:** los permisos que valen son los de quien ejecuta (el scheduler), no los del script. Y una variable llamada como un campo (`$name`) en un `find where` trae todo.
 - **Unidades mapeadas:** una tarea programada no ve `Z:`. Usar la ruta `\\servidor\carpeta`. Tampoco hereda la credencial con la que entró tu ventana (`Get-SmbConnection` la muestra): correrla con el usuario del equipo, no SYSTEM, y guardarle la credencial con `cmdkey /add:servidor /user:… /pass`.
 - **Sumar por destino:** si la herramienta da un solo tiempo o tamaño para varios discos, no contarlo una vez por disco.
 - **Memoria máxima según el BIOS:** suele quedar corta (un mini PC declara 32 GB y el fabricante admite 64). Antes de decir que un equipo no se puede ampliar o qué módulo comprar, buscar el modelo exacto: un mini PC usa SO-DIMM, no DIMM.
@@ -76,4 +78,5 @@ Cuando el usuario corrija algo que se puede repetir, agregar acá una línea con
 - `scripts/README.md` y los README de cada carpeta: instalación de los scripts.
 - `docs/tailscale-etiquetas.md`: etiquetas y accesos de Tailscale, igual para todos los clientes.
 - `docs/roadmap.md`: pendientes y lo ya hecho.
+- Trabajos por pasos con comandos (cortes, mudanzas): Roadmap → Planes. Son `critical_notes` con `kind = 'plan'`; el formato está en `src/lib/plan.ts`. Al cambiar un plan, no destildar lo que el usuario ya marcó. Sin claves.
 - Cómo entrar a cada equipo y cómo quedó armado: tabla `critical_notes` (notas internas, las trae el buscador con Ctrl+K). Si cambia algo de eso, actualizar la nota. `services.description` la ve el cliente: no va ahí.

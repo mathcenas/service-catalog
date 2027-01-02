@@ -232,7 +232,7 @@
 # ── 6. Scheduler del reporte ─────────────────────────────────
 :if ([:len [/system/script/find where name="mk-network-report"]] > 0) do={
   :if ([:len [/system/scheduler/find where on-event~"mk-network-report"]] = 0) do={
-    /system/scheduler/add name=mk-network-report interval=$reportEvery on-event="/system/script/run mk-network-report"
+    /system/scheduler/add name=mk-network-report interval=$reportEvery policy=read,test on-event="/system/script/run mk-network-report"
     :put ("+ scheduler de mk-network-report cada " . $reportEvery)
     :set changes ($changes + 1)
   }

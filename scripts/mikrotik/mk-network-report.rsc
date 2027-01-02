@@ -1,5 +1,5 @@
 # ==============================================================
-# mk-network-report.rsc  v1.6.0
+# mk-network-report.rsc  v1.7.0
 # Manda al portal Cenas IT cómo está armada la red del router:
 #   - redes LAN, WAN e IP pública (PPPoE / DHCP / IP Cloud)
 #   - nombre DDNS de IP Cloud
@@ -20,16 +20,18 @@
 #   - tráfico (1.6.0): bytes recibidos y enviados por cada WAN y cada túnel IPsec (los de WireGuard ya
 #     se mandaban). Son contadores acumulados: el portal calcula el consumo con la diferencia entre
 #     reportes. No se mide por usuario
+#   - actualización sola (1.7.0): si existe el script "cenas-config" toma de ahí los datos de este
+#     router, así mk-update puede reemplazar este archivo entero sin perderlos
 # Si un túnel que este router debería mantener está caído, el reporte sale
 # en "failed" con el problema en "issues" y el portal abre un ticket.
 #
 # NO manda claves privadas (ni de WireGuard ni de IPsec): solo claves públicas.
 #
-# INSTALACIÓN:
+# INSTALACIÓN: con mk-update-install.rsc queda instalado y se actualiza solo (ver README). A mano:
 #   1. En el portal, el router tiene que existir como servicio (tipo Router / Firewall).
 #      Copiá su id y su ingest secret y completá las variables de abajo.
 #   2. System → Scripts → Add: nombre "mk-network-report", pegar este contenido.
-#   3. System → Scheduler → Add: intervalo 1h,
+#   3. System → Scheduler → Add: intervalo 1h, Policy: solo "read" y "test" (informa, no cambia nada),
 #      On Event: /system/script/run mk-network-report
 #   4. Probá: /system/script/run mk-network-report
 #      y mirá el log: /log print where message~"mk-network"
@@ -53,8 +55,21 @@
 # Minutos sin handshake para dar un túnel WireGuard por caído
 :local wgDownMinutes 5
 # ─────────────────────────────────────────────────────────────
+# Si existe "cenas-config" (lo crea mk-update-install.rsc), sus datos pisan los de arriba
+:do {
+  :local cs [/system/script/find where name="cenas-config"]
+  :if ([:len $cs] > 0) do={
+    :local cf [:parse [/system/script/get ($cs->0) source]]
+    :local c [$cf]
+    :if ([:len ($c->"serviceId")] > 0) do={ :set serviceId ($c->"serviceId") }
+    :if ([:len ($c->"ingestSecret")] > 0) do={ :set ingestSecret ($c->"ingestSecret") }
+    :if ([:len ($c->"supabaseUrl")] > 0) do={ :set supabaseUrl ($c->"supabaseUrl") }
+    :if ([:len ($c->"supabaseAnon")] > 0) do={ :set supabaseAnon ($c->"supabaseAnon") }
+    :if ([:len ($c->"wgDownMinutes")] > 0) do={ :set wgDownMinutes [:tonum ($c->"wgDownMinutes")] }
+  }
+} on-error={ :log error "[mk-network] no se pudo leer cenas-config" }
 
-:local scriptVersion "1.6.0"
+:local scriptVersion "1.7.0"
 :local issues [:toarray ""]
 
 # ── Redes (LAN / WAN) ─────────────────────────────────────────
@@ -518,7 +533,10 @@
   :set message ([:len $issues] . " problema(s): " . [:pick ($issues->0) 0 150])
 }
 
-:local payload {"script_version"=$scriptVersion; "identity"=[/system/identity/get name]; "board"=[/system/resource/get board-name]; "routeros_version"=[/system/resource/get version]; "uptime"=[:tostr [/system/resource/get uptime]]; "public_ip"=$publicIp; "ddns_name"=$ddnsName; "lans"=$lans; "wans"=$wans; "wireguard"=$wgList; "ipsec_peers"=$ipsecPeers; "ipsec_policies"=$ipsecPolicies; "router_mac"=$routerMac; "report_interval_s"=$reportEvery; "hosts"=$hosts; "topology"={"devices"=$topoDevices; "edges"=$topoEdges}; "ports"=$ports; "security"=$security; "blocks"=$blocks; "issues"=$issues}
+# Cómo terminó la última actualización automática (lo anota mk-update en el comentario de este script)
+:local updateNote ""
+:do { :set updateNote [:tostr [/system/script/get [find where name="mk-network-report"] comment]] } on-error={}
+:local payload {"script_version"=$scriptVersion; "update_note"=$updateNote; "identity"=[/system/identity/get name]; "board"=[/system/resource/get board-name]; "routeros_version"=[/system/resource/get version]; "uptime"=[:tostr [/system/resource/get uptime]]; "public_ip"=$publicIp; "ddns_name"=$ddnsName; "lans"=$lans; "wans"=$wans; "wireguard"=$wgList; "ipsec_peers"=$ipsecPeers; "ipsec_policies"=$ipsecPolicies; "router_mac"=$routerMac; "report_interval_s"=$reportEvery; "hosts"=$hosts; "topology"={"devices"=$topoDevices; "edges"=$topoEdges}; "ports"=$ports; "security"=$security; "blocks"=$blocks; "issues"=$issues}
 :local body {"service_id"=$serviceId; "source"="mk-network"; "status"=$status; "message"=$message; "payload"=$payload}
 
 :local json ""
@@ -533,7 +551,8 @@
   /tool/fetch url=($supabaseUrl . "/functions/v1/ingest-heartbeat") http-method=post \
     http-header-field=("Content-Type: application/json,X-Ingest-Secret: " . $ingestSecret . ",apikey: " . $supabaseAnon . ",Authorization: Bearer " . $supabaseAnon) \
     http-data=$json output=none
-  :log info ("[mk-network] reporte enviado: " . $status . " - " . $message)
+  :log info ("[mk-network] " . $scriptVersion . " reporte enviado: " . $status . " - " . $message)
 } on-error={
   :log error "[mk-network] error al enviar el reporte"
 }
+# FIN mk-network-report

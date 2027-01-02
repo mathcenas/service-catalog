@@ -5,6 +5,9 @@ import { supabase } from '../lib/supabase';
 type AuthContextType = {
   user: User | null;
   loading: boolean;
+  /** Entró con la contraseña pero falta el código del segundo factor */
+  mfaPending: boolean;
+  recheckMfa: () => Promise<void>;
   signIn: (email: string, password: string) => Promise<{ error: any }>;
   signUp: (email: string, password: string) => Promise<{ error: any }>;
   signOut: () => Promise<void>;
@@ -12,20 +15,36 @@ type AuthContextType = {
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
+async function needsMfaCode(): Promise<boolean> {
+  const { data: level } = await supabase.auth.mfa.getAuthenticatorAssuranceLevel();
+  if (!level?.currentLevel || level.currentLevel === 'aal2') return false;
+  // Del servidor: pudo activarse desde otro equipo con esta sesión ya abierta
+  const { data: factors, error } = await supabase.auth.mfa.listFactors();
+  return error ? level.nextLevel === 'aal2' : factors.totp.length > 0;
+}
+
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [loading, setLoading] = useState(true);
+  const [mfaPending, setMfaPending] = useState(false);
+
+  const recheckMfa = async () => setMfaPending(await needsMfaCode().catch(() => false));
 
   useEffect(() => {
-    supabase.auth.getSession().then(({ data: { session } }) => {
-      setUser(session?.user ?? null);
+    // Primero se sabe si falta el código y después se muestra algo: así el panel no asoma ni consulta antes
+    const apply = async (next: User | null) => {
+      if (next) await recheckMfa(); else setMfaPending(false);
+      setUser(next);
+    };
+
+    supabase.auth.getSession().then(async ({ data: { session } }) => {
+      await apply(session?.user ?? null);
       setLoading(false);
     });
 
     const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, session) => {
-      (async () => {
-        setUser(session?.user ?? null);
-      })();
+      // Fuera del callback: llamar a supabase.auth acá adentro lo deja trabado
+      setTimeout(() => { apply(session?.user ?? null); }, 0);
     });
 
     return () => subscription.unsubscribe();
@@ -46,7 +65,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   };
 
   return (
-    <AuthContext.Provider value={{ user, loading, signIn, signUp, signOut }}>
+    <AuthContext.Provider value={{ user, loading, mfaPending, recheckMfa, signIn, signUp, signOut }}>
       {children}
     </AuthContext.Provider>
   );

@@ -6,7 +6,7 @@ import type { Service, Client } from './supabase';
 export type Kind = 'servicio' | 'nota' | 'roadmap' | 'ticket' | 'cliente' | 'contacto' | 'publicado' | 'equipo';
 export type Doc = {
   id: string; kind: Kind; title: string; client: string; body: string;
-  clientId?: string | null; serviceId?: string | null; closed?: boolean; at?: string | null;
+  clientId?: string | null; serviceId?: string | null; closed?: boolean; at?: string | null; plan?: boolean;
 };
 export type Hit = Doc & { score: number };
 

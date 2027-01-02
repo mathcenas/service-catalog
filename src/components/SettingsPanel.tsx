@@ -2,6 +2,7 @@ import { useState, useEffect, useRef } from 'react';
 import { Upload, Trash2, Image, Send, CheckCircle2, Eye, X } from 'lucide-react';
 import { supabase, UserSettings } from '../lib/supabase';
 import { useAuth } from '../contexts/AuthContext';
+import { MfaSettings } from './MfaSettings';
 
 export function SettingsPanel() {
   const { user } = useAuth();
@@ -260,6 +261,8 @@ export function SettingsPanel() {
           <p className="text-xs text-gray-500 mt-1">Displayed as header text on the client portal when set.</p>
         </div>
       </div>
+
+      <MfaSettings />
 
       <div className="bg-white rounded-xl border border-gray-200 p-6 shadow-sm space-y-4">
         <div>
