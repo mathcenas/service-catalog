@@ -19,6 +19,7 @@ const ImportModal = lazy(() => import('./ImportModal').then(m => ({ default: m.I
 const PaymentsView = lazy(() => import('./PaymentsView').then(m => ({ default: m.PaymentsView })));
 const RoadmapManager = lazy(() => import('./RoadmapManager').then(m => ({ default: m.RoadmapManager })));
 const ImprovementsView = lazy(() => import('./ImprovementsView').then(m => ({ default: m.ImprovementsView })));
+const PlansView = lazy(() => import('./plans/PlansView').then(m => ({ default: m.PlansView })));
 const LicenseManager = lazy(() => import('./LicenseManager').then(m => ({ default: m.LicenseManager })));
 import type { TelemetryFocus } from './TelemetryDashboard';
 const TelemetryDashboard = lazy(() => import('./TelemetryDashboard').then(m => ({ default: m.TelemetryDashboard })));
@@ -54,18 +55,21 @@ function NetworkTab() {
   );
 }
 
-/** Roadmap, y las mejoras que surgen de los reportes de los equipos (internas hasta pasarlas al roadmap) */
-function RoadmapTab(props: ComponentProps<typeof RoadmapManager>) {
-  const [view, setView] = useState<'roadmap' | 'mejoras'>('roadmap');
+/** Roadmap, los planes por pasos (internos) y las mejoras que surgen de los reportes de los equipos (internas hasta pasarlas al roadmap) */
+function RoadmapTab({ planFocus, ...props }: ComponentProps<typeof RoadmapManager> & { planFocus?: { id: string; nonce: number } }) {
+  const [view, setView] = useState<'roadmap' | 'planes' | 'mejoras'>(planFocus ? 'planes' : 'roadmap');
+  useEffect(() => { if (planFocus) setView('planes'); }, [planFocus]);
+  useEffect(() => { if (props.focus) setView('roadmap'); }, [props.focus]);
   const tab = (on: boolean) => `border-b-2 px-3.5 py-2 text-sm ${on ? 'border-cyan-600 font-semibold text-slate-900' : 'border-transparent text-slate-500 hover:text-slate-900'}`;
   return (
     <div className="space-y-5">
       <h2 className="text-2xl font-semibold tracking-tight text-slate-900">Roadmap</h2>
       <nav aria-label="Secciones del Roadmap" className="flex gap-1 border-b border-slate-200">
         <button className={tab(view === 'roadmap')} aria-current={view === 'roadmap' ? 'page' : undefined} onClick={() => setView('roadmap')}>Trabajos</button>
+        <button className={tab(view === 'planes')} aria-current={view === 'planes' ? 'page' : undefined} onClick={() => setView('planes')}>Planes</button>
         <button className={tab(view === 'mejoras')} aria-current={view === 'mejoras' ? 'page' : undefined} onClick={() => setView('mejoras')}>Mejoras posibles</button>
       </nav>
-      {view === 'roadmap' ? <RoadmapManager {...props} /> : <ImprovementsView />}
+      {view === 'roadmap' ? <RoadmapManager {...props} /> : view === 'planes' ? <PlansView clients={props.clients} services={props.services} focus={planFocus} /> : <ImprovementsView />}
     </div>
   );
 }
@@ -87,6 +91,7 @@ export function Dashboard() {
   const [focusClientId, setFocusClientId] = useState<string | undefined>();
   const [telemetryFocus, setTelemetryFocus] = useState<TelemetryFocus | undefined>();
   const [roadmapFocus, setRoadmapFocus] = useState<{ id: string; nonce: number } | undefined>();
+  const [planFocus, setPlanFocus] = useState<{ id: string; nonce: number } | undefined>();
   const [homeTickets, setHomeTickets] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [editingService, setEditingService] = useState<Service | null>(null);
@@ -102,7 +107,8 @@ export function Dashboard() {
   const openResult = (d: Doc) => {
     setSearchOpen(false); setSidebarOpen(false);
     if (d.kind === 'servicio') setEditingService(services.find(s => s.id === d.serviceId) ?? null);
-    else if (d.kind === 'roadmap') { setRoadmapFocus({ id: d.id, nonce: Date.now() }); setActiveTab('roadmap'); }
+    else if (d.plan) { setRoadmapFocus(undefined); setPlanFocus({ id: d.id, nonce: Date.now() }); setActiveTab('roadmap'); }
+    else if (d.kind === 'roadmap') { setPlanFocus(undefined); setRoadmapFocus({ id: d.id, nonce: Date.now() }); setActiveTab('roadmap'); }
     else if (d.kind === 'ticket') { setHomeTickets(true); setActiveTab('dashboard'); }
     else if (d.kind === 'cliente' || d.kind === 'contacto') { setFocusClientId(d.clientId ?? undefined); setActiveTab('clients'); }
     else setActiveTab('network');
@@ -234,7 +240,7 @@ export function Dashboard() {
           {navItems.map(({ id, label, icon: Icon }) => (
             <button
               key={id}
-              onClick={() => { setTelemetryFocus(undefined); setRoadmapFocus(undefined); setHomeTickets(false); setActiveTab(id as typeof activeTab); setSidebarOpen(false); }}
+              onClick={() => { setTelemetryFocus(undefined); setRoadmapFocus(undefined); setPlanFocus(undefined); setHomeTickets(false); setActiveTab(id as typeof activeTab); setSidebarOpen(false); }}
               className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm font-medium transition-colors ${
                 activeTab === id
                   ? 'bg-blue-50 text-blue-700'
@@ -371,7 +377,7 @@ export function Dashboard() {
         )}
 
         {activeTab === 'roadmap' && (
-          <RoadmapTab clients={clients} services={services} focus={roadmapFocus} />
+          <RoadmapTab clients={clients} services={services} focus={roadmapFocus} planFocus={planFocus} />
         )}
 
         {activeTab === 'hours' && (

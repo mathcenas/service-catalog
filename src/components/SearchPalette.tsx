@@ -27,8 +27,8 @@ async function loadExtra(services: Service[], clients: Client[]): Promise<{ docs
   const [road, notes, tickets, contacts, pubs, sites, devs] = await Promise.all([
     get<{ id: string; title: string; description: string | null; status: string; client_id: string | null; service_id: string | null; updated_at: string }>('Roadmap',
       supabase.from('roadmap_items').select('id, title, description, status, client_id, service_id, updated_at').limit(1000)),
-    get<{ id: string; label: string | null; body: string | null; site_service_id: string | null; updated_at: string }>('Notas',
-      supabase.from('critical_notes').select('id, label, body, site_service_id, updated_at').limit(1000)),
+    get<{ id: string; kind: string; label: string | null; body: string | null; site_service_id: string | null; updated_at: string }>('Notas',
+      supabase.from('critical_notes').select('id, kind, label, body, site_service_id, updated_at').limit(1000)),
     get<{ id: string; title: string; detail: string | null; client_id: string | null; service_id: string | null; opened_at: string; resolved_at: string | null; resolve_note: string | null }>('Tickets',
       supabase.from('alert_tickets').select('id, title, detail, client_id, service_id, opened_at, resolved_at, resolve_note').order('opened_at', { ascending: false }).limit(1000)),
     get<{ id: string; name: string; email: string; role: string | null; client_id: string }>('Contactos',
@@ -45,7 +45,7 @@ async function loadExtra(services: Service[], clients: Client[]): Promise<{ docs
   for (const p of pubs) access.set(p.service_id, [...(access.get(p.service_id) ?? []), `${p.address} — ${accessLabel(p)}`]);
   return { failed, access, docs: [
     ...road.map((r): Doc => { const c = r.client_id ?? clientOf(r.service_id); return { id: r.id, kind: 'roadmap', title: r.title, client: name(c), clientId: c, serviceId: r.service_id, closed: r.status === 'Released', at: r.updated_at, body: r.description ?? '' }; }),
-    ...notes.map((n): Doc => { const c = clientOf(n.site_service_id); return { id: n.id, kind: 'nota', title: n.label || 'Nota', client: name(c), clientId: c, serviceId: n.site_service_id, at: n.updated_at, body: n.body ?? '' }; }),
+    ...notes.map((n): Doc => { const c = clientOf(n.site_service_id); return { id: n.id, kind: 'nota', title: n.kind === 'plan' ? `Plan: ${n.label ?? ''}` : n.label || 'Nota', plan: n.kind === 'plan', client: name(c), clientId: c, serviceId: n.site_service_id, at: n.updated_at, body: n.body ?? '' }; }),
     ...tickets.map((t): Doc => { const c = t.client_id ?? clientOf(t.service_id); return { id: t.id, kind: 'ticket', title: t.title, client: name(c), clientId: c, serviceId: t.service_id, closed: !!t.resolved_at, at: t.opened_at, body: [t.detail, t.resolve_note].filter(Boolean).join('\n') }; }),
     ...contacts.map((c): Doc => ({ id: c.id, kind: 'contacto', title: c.name, client: name(c.client_id), clientId: c.client_id, body: [c.email, c.role].filter(Boolean).join('\n') })),
     ...pubs.map((p): Doc => { const c = p.client_id ?? clientOf(p.service_id); const s = svc.get(p.service_id); return { id: p.id, kind: 'publicado', title: p.address, client: name(c), clientId: c, serviceId: p.service_id, body: [accessLabel(p), p.target && `Va a: ${p.target}`, s && `Servidor: ${s.business_name || s.name}`, p.note].filter(Boolean).join('\n') }; }),
@@ -129,7 +129,7 @@ export function SearchPalette({ services, clients, onClose, onOpen }: Props) {
                           <div className="px-2 pb-2">
                             <p className="text-sm text-gray-700 whitespace-pre-wrap break-words select-text">{h.body || 'Sin más datos cargados.'}</p>
                             <div className="flex items-center gap-3 mt-2">
-                              <button onClick={() => onOpen(h)} className="inline-flex items-center gap-1 text-xs font-medium text-blue-700 hover:text-blue-900"><ExternalLink className="w-3.5 h-3.5" /> {OPEN_LABEL[h.kind]}</button>
+                              <button onClick={() => onOpen(h)} className="inline-flex items-center gap-1 text-xs font-medium text-blue-700 hover:text-blue-900"><ExternalLink className="w-3.5 h-3.5" /> {h.plan ? 'Abrir el plan' : OPEN_LABEL[h.kind]}</button>
                               {h.at && <span className="text-xs text-gray-400">{fmt(h.at)}</span>}
                             </div>
                           </div>

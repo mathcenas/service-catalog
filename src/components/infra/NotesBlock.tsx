@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Pin, Plus, Trash2 } from 'lucide-react';
 import { supabase } from '../../lib/supabase';
+import { PlanSteps } from '../plans/PlanSteps';
 import type { Note } from '../../lib/infra';
 
 export function NotesBlock({ serviceId, notes, onChanged }: { serviceId: string | null; notes: Note[]; onChanged: () => void }) {
@@ -50,11 +51,13 @@ export function NotesBlock({ serviceId, notes, onChanged }: { serviceId: string 
         <details key={n.id} className="group rounded-xl border border-slate-200 bg-white">
           <summary className="flex cursor-pointer list-none items-center gap-2 px-3.5 py-2.5 text-sm text-slate-900 [&::-webkit-details-marker]:hidden">
             {n.pinned && <Pin className="h-3.5 w-3.5 shrink-0 text-amber-500" aria-label="Fijada" />}
-            <span className="min-w-0 flex-1 truncate">{n.label || n.body.split('\n')[0]}</span>
+            <span className="min-w-0 flex-1 truncate">{n.kind === 'plan' ? 'Plan: ' : ''}{n.label || n.body.split('\n')[0]}</span>
             <span className="shrink-0 text-[13px] text-slate-500">{new Date(n.created_at).toLocaleDateString('es-UY', { day: 'numeric', month: 'short', timeZone: 'America/Montevideo' }).replace('.', '')}</span>
           </summary>
           <div className="border-t border-slate-100 px-3.5 py-3">
-            <p className="whitespace-pre-wrap break-words text-sm leading-relaxed text-slate-700">{n.body}</p>
+            {n.kind === 'plan'
+              ? <><p className="mb-4 text-[13px] text-slate-500">Los pasos se tildan en Roadmap → Planes.</p><PlanSteps body={n.body} /></>
+              : <p className="whitespace-pre-wrap break-words text-sm leading-relaxed text-slate-700">{n.body}</p>}
             <div className="mt-3 flex items-center gap-4 text-[13px]">
               <button type="button" disabled={busy} onClick={() => run(supabase.from('critical_notes').update({ pinned: !n.pinned }).eq('id', n.id))} className="text-slate-600 hover:text-slate-900">{n.pinned ? 'Dejar de fijar' : 'Fijar'}</button>
               {confirming === n.id ? (
