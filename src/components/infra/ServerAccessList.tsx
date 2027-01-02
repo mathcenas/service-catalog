@@ -2,8 +2,9 @@ import { useMemo, useState } from 'react';
 import { ChevronDown, ExternalLink } from 'lucide-react';
 import type { Client, Service } from '../../lib/supabase';
 import { AnyDeskButton, anydeskIdOf } from '../AnyDeskButton';
-import { CopyValue, Empty, Field, GroupTitle, Panel } from './parts';
+import { CollapseAll, CopyValue, Empty, Field, GroupTitle, Panel } from './parts';
 import { matches, type Note } from '../../lib/infra';
+import { useCollapsed } from '../../lib/useCollapsed';
 import { NotesBlock } from './NotesBlock';
 
 // Infraestructura → Servidores: cómo se entra a cada equipo. AnyDesk, IP y nombre los completan solos los scripts.
@@ -36,6 +37,7 @@ export function ServerAccessList({ services, clients, clientId, query, notes, on
   services: Service[]; clients: Client[]; clientId: string; query: string; notes: Map<string, Note[]>; onNotesChanged: () => void;
 }) {
   const [openId, setOpenId] = useState<string | null>(null);
+  const collapsed = useCollapsed('infra-servidores-plegados');
 
   const groups = useMemo(() => {
     const byId = new Map(clients.map(c => [c.id, c]));
@@ -52,16 +54,23 @@ export function ServerAccessList({ services, clients, clientId, query, notes, on
       .sort((a, b) => a.client.company_name.localeCompare(b.client.company_name, 'es'));
   }, [services, clients, clientId, query, notes]);
 
+  // Buscando o con un cliente elegido se ve todo: lo plegado no puede esconder un resultado
+  const foldable = clientId === 'all' && !query.trim();
+
   return (
+    <div className="space-y-2">
+    {foldable && groups.length > 1 && <div className="text-right"><CollapseAll ids={groups.map(g => g.client.id)} state={collapsed} /></div>}
     <Panel>
       {groups.length === 0 && <Empty>{query ? 'Nada coincide con la búsqueda.' : 'Este cliente no tiene equipos con IP, dominio o AnyDesk cargado.'}</Empty>}
       {groups.length > 0 && (
         <div className={`hidden px-5 py-2 text-[13px] text-slate-500 ${COLS}`} aria-hidden="true"><span>Equipo</span><span>AnyDesk</span><span>IP</span><span>Dominio</span><span /></div>
       )}
-      {groups.map(({ client, list }) => (
+      {groups.map(({ client, list }) => {
+        const shown = !foldable || !collapsed.has(client.id);
+        return (
         <div key={client.id}>
-          <GroupTitle name={client.company_name} right={`${list.length} ${list.length === 1 ? 'equipo' : 'equipos'}`} />
-          <ul className="divide-y divide-slate-100">
+          <GroupTitle name={client.company_name} right={`${list.length} ${list.length === 1 ? 'equipo' : 'equipos'}`} open={shown} onToggle={foldable ? () => collapsed.toggle(client.id) : undefined} />
+          {shown && <ul className="divide-y divide-slate-100">
             {list.map(e => {
               const open = openId === e.s.id;
               const own = notes.get(e.s.id) ?? [];
@@ -101,9 +110,11 @@ export function ServerAccessList({ services, clients, clientId, query, notes, on
                 </li>
               );
             })}
-          </ul>
+          </ul>}
         </div>
-      ))}
+        );
+      })}
     </Panel>
+    </div>
   );
 }
