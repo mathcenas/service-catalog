@@ -12,7 +12,7 @@
 # Version: 1.6.0
 # =============================================================
 
-SCRIPT_VERSION="1.16.2"
+SCRIPT_VERSION="1.17.0"
 
 # ---------- Verificación de dependencias ----------
 if ! command -v jq >/dev/null 2>&1; then
@@ -794,6 +794,30 @@ if [[ "${PUBLISHED_REPORT:-1}" != "0" ]]; then
       -H "X-Ingest-Secret: $INGEST_SECRET" -d @-)
     if [[ "$pub_code" == "201" ]]; then log "✓ publicado → $(jq length <<<"$PUBLISHED_JSON") direcciones"; else log "✗ publicado → HTTP $pub_code"; fi
   fi
+fi
+
+# ---------- Restos del agente de monitoreo viejo ----------
+# Busca monitor-agent (portal anterior: bajaba comandos y los ejecutaba como root) en procesos, cron, systemd y
+# carpetas. Solo avisa al portal interno dónde está: no detiene ni borra nada.
+legacy_find() {
+  local n f
+  n=$(pgrep -fc 'monitor-agent[a-z-]*\.sh' 2>/dev/null)
+  [[ "${n:-0}" -gt 0 ]] && echo "proceso: $n corriendo"
+  # Solo el archivo, no la línea: puede traer claves
+  grep -lsE '^[^#]*monitor-agent' /etc/crontab /etc/cron.d/* /etc/cron.hourly/* /etc/cron.daily/* /var/spool/cron/crontabs/* /var/spool/cron/root \
+    /var/lib/openmediavault/cron.d/* /etc/rc.local 2>/dev/null | sed 's/^/cron: /'
+  grep -lsE '^[^#]*monitor-agent' /etc/systemd/system/*.service 2>/dev/null | while read -r f; do
+    echo "servicio: $(basename "$f") ($(systemctl is-active "$(basename "$f")" 2>/dev/null))"
+  done
+  timeout 20 find /opt /root /home /srv /usr/local -xdev -maxdepth 4 -type f -name 'monitor-agent*.sh' 2>/dev/null | head -10 | sed 's/^/archivo: /'
+}
+legacy_json=$(legacy_find | jq -Rnc '[inputs | select(length > 0)]' 2>/dev/null)
+if [[ -n "$legacy_json" ]]; then
+  leg_code=$(jq -nc --arg id "$SERVICE_ID" --argjson l "$legacy_json" '{service_id: $id, items: [], legacy: $l}' | curl -s -o /dev/null -w "%{http_code}" --max-time 30 \
+    -X POST "${SUPABASE_URL}/functions/v1/ingest-published" \
+    -H "Content-Type: application/json" -H "apikey: $SUPABASE_ANON_KEY" -H "Authorization: Bearer $SUPABASE_ANON_KEY" \
+    -H "X-Ingest-Secret: $INGEST_SECRET" -d @-)
+  log "agente viejo: $(jq -r 'if length == 0 then "no hay" else join(" | ") end' <<<"$legacy_json") (HTTP $leg_code)"
 fi
 
 # ---------- Servicios extra en este mismo host ----------
