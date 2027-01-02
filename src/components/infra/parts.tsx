@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from 'react';
-import { Check, Copy } from 'lucide-react';
+import { Check, ChevronDown, Copy } from 'lucide-react';
 import { copyText } from '../../lib/infra';
 
 /** Piezas comunes de las pestañas de Infraestructura. */
@@ -20,13 +20,27 @@ export function Panel({ children }: { children: ReactNode }) {
   return <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white">{children}</section>;
 }
 
-export function GroupTitle({ name, right }: { name: string; right: ReactNode }) {
+/** Título de cliente. Con onToggle, un clic pliega o abre su lista. */
+export function GroupTitle({ name, right, open = true, onToggle }: { name: string; right: ReactNode; open?: boolean; onToggle?: () => void }) {
   return (
-    <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 border-y border-slate-100 bg-slate-50/70 px-5 py-1.5 text-[13px] first:border-t-0">
-      <h3 className="font-semibold text-slate-900">{name}</h3>
-      <div className="flex items-center gap-4 text-slate-500">{right}</div>
+    <div className="relative flex flex-wrap items-center justify-between gap-x-4 gap-y-1 border-y border-slate-100 bg-slate-50/70 px-5 py-2 text-[13px]">
+      <h3 className="min-w-0 font-semibold text-slate-900">
+        {onToggle ? (
+          <button type="button" onClick={onToggle} aria-expanded={open} className="flex max-w-full items-center gap-1.5 text-left after:absolute after:inset-0 hover:text-cyan-700">
+            <ChevronDown className={`-ml-1 h-4 w-4 shrink-0 text-slate-400 transition-transform ${open ? '' : '-rotate-90'}`} aria-hidden="true" />
+            <span className="truncate">{name}</span>
+          </button>
+        ) : name}
+      </h3>
+      <div className="flex items-center gap-4 text-slate-500 [&_button]:relative [&_button]:z-10">{right}</div>
     </div>
   );
+}
+
+/** "Plegar todos / Abrir todos", para listas con varios clientes */
+export function CollapseAll({ ids, state }: { ids: string[]; state: { has: (id: string) => boolean; setAll: (ids: string[], collapsed: boolean) => void } }) {
+  const all = ids.every(state.has);
+  return <button type="button" onClick={() => state.setAll(ids, !all)} className="text-[13px] font-semibold text-cyan-700 hover:text-cyan-900">{all ? 'Abrir todos' : 'Plegar todos'}</button>;
 }
 
 export function Empty({ children }: { children: ReactNode }) {

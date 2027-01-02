@@ -4,7 +4,8 @@ import { supabase, type Client, type Service } from '../../lib/supabase';
 import { agoEs } from '../../lib/telemetryRows';
 import { buildGear, KIND, pingScript, type Gear, type GearKind, type GearState, type NetDevice, type Netwatch, type WatchReport } from '../../lib/networkGear';
 import { copyText, matches, sortNotes, type Note } from '../../lib/infra';
-import { CopyValue, Empty, GroupTitle, LoadError, Panel } from './parts';
+import { useCollapsed } from '../../lib/useCollapsed';
+import { CollapseAll, CopyValue, Empty, GroupTitle, LoadError, Panel } from './parts';
 import { NotesBlock } from './NotesBlock';
 
 // Infraestructura → Red y críticos: routers, switches, access points, teléfonos y lo que el router vigila.
@@ -32,6 +33,7 @@ export function NetworkGearList({ services, clients, clientId, query, notes, onN
   const [onlyWatched, setOnlyWatched] = useState(false);
   const [notesOpen, setNotesOpen] = useState<string | null>(null);
   const [copied, setCopied] = useState<string | null>(null);
+  const collapsed = useCollapsed('infra-red-plegados');
 
   const load = useCallback(async () => {
     const [hb, nd, km, sv] = await Promise.all([
@@ -75,6 +77,9 @@ export function NetworkGearList({ services, clients, clientId, query, notes, onN
   const reporting = new Set(data.reports.map(r => r.clientId));
   const withoutWatch = [...reporting].filter(id => clientName.has(id) && (clientId === 'all' || id === clientId) && !watched.some(g => g.clientId === id)).map(id => clientName.get(id)!);
 
+  // Filtrando o con un cliente elegido se ve todo: lo plegado no puede esconder un resultado
+  const foldable = clientId === 'all' && !query.trim() && kind === 'all' && !onlyWatched;
+
   const copyPing = (id: string, name: string, list: Gear[]) => { copyText(pingScript(name, list)); setCopied(id); setTimeout(() => setCopied(null), 1800); };
 
   return (
@@ -88,6 +93,7 @@ export function NetworkGearList({ services, clients, clientId, query, notes, onN
             : 'Sin equipos críticos vigilados'}
         </p>
         <div className="flex flex-wrap items-center gap-4">
+          {foldable && groups.length > 1 && <CollapseAll ids={groups.map(g => g.id)} state={collapsed} />}
           <label className="inline-flex items-center gap-2 text-sm text-slate-700"><input type="checkbox" checked={onlyWatched} onChange={e => setOnlyWatched(e.target.checked)} className="rounded border-slate-300 text-cyan-700" /> Solo críticos</label>
           <select value={kind} onChange={e => setKind(e.target.value as GearKind | 'all')} aria-label="Tipo de equipo" className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900">
             <option value="all">Todos los tipos</option>
@@ -101,15 +107,18 @@ export function NetworkGearList({ services, clients, clientId, query, notes, onN
         {groups.length > 0 && <div className={`hidden px-5 py-2 text-[13px] text-slate-500 ${COLS}`} aria-hidden="true"><span>Equipo</span><span>Tipo</span><span>IP</span><span>Estado</span><span className="text-right">Dato</span></div>}
         {groups.map(g => {
           const own = sortNotes(services.filter(s => s.client_id === g.id).flatMap(s => notes.get(s.id) ?? []));
+          const open = !foldable || !collapsed.has(g.id);
+          const downHere = g.all.filter(x => x.state === 'down').length;
           const router = data.reports.find(r => r.clientId === g.id)?.serviceId ?? null;
           return (
             <div key={g.id}>
-              <GroupTitle name={g.name} right={<>
+              <GroupTitle name={g.name} open={open} onToggle={foldable ? () => collapsed.toggle(g.id) : undefined} right={<>
+                {!open && <span className={downHere ? 'font-semibold text-red-700' : ''}>{downHere ? `${downHere} sin responder` : `${g.list.length} ${g.list.length === 1 ? 'equipo' : 'equipos'}`}</span>}
                 <button type="button" onClick={() => copyPing(g.id, g.name, g.all)} title="Copia un bloque de PowerShell que prueba todos los equipos de este cliente" className="font-semibold text-cyan-700 hover:text-cyan-900">{copied === g.id ? 'Copiado' : 'Copiar ping'}</button>
                 <button type="button" onClick={() => setNotesOpen(o => (o === g.id ? null : g.id))} aria-expanded={notesOpen === g.id} className="font-semibold text-cyan-700 hover:text-cyan-900">Notas{own.length ? ` (${own.length})` : ''}</button>
               </>} />
               {notesOpen === g.id && <div className="border-b border-slate-100 bg-slate-50/60 px-5 py-4"><NotesBlock serviceId={router} notes={own} onChanged={onNotesChanged} /></div>}
-              <ul className="divide-y divide-slate-100">
+              {open && <ul className="divide-y divide-slate-100">
                 {g.list.map(x => {
                   const st = STATE[x.state];
                   return (
@@ -137,7 +146,7 @@ export function NetworkGearList({ services, clients, clientId, query, notes, onN
                     </li>
                   );
                 })}
-              </ul>
+              </ul>}
             </div>
           );
         })}
