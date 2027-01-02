@@ -61,13 +61,14 @@ function NetworkTab() {
 /** Roadmap, y las mejoras que surgen de los reportes de los equipos (internas hasta pasarlas al roadmap) */
 function RoadmapTab(props: ComponentProps<typeof RoadmapManager>) {
   const [view, setView] = useState<'roadmap' | 'mejoras'>('roadmap');
-  const pill = (on: boolean) => `px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${on ? 'bg-sky-600 text-white' : 'bg-white border border-slate-200 text-slate-600 hover:text-slate-900'}`;
+  const tab = (on: boolean) => `border-b-2 px-3.5 py-2 text-sm ${on ? 'border-cyan-600 font-semibold text-slate-900' : 'border-transparent text-slate-500 hover:text-slate-900'}`;
   return (
-    <div className="space-y-3">
-      <div className="flex gap-2 flex-wrap">
-        <button className={pill(view === 'roadmap')} onClick={() => setView('roadmap')}>Roadmap</button>
-        <button className={pill(view === 'mejoras')} onClick={() => setView('mejoras')}>Mejoras posibles</button>
-      </div>
+    <div className="space-y-5">
+      <h2 className="text-2xl font-semibold tracking-tight text-slate-900">Roadmap</h2>
+      <nav aria-label="Secciones del Roadmap" className="flex gap-1 border-b border-slate-200">
+        <button className={tab(view === 'roadmap')} aria-current={view === 'roadmap' ? 'page' : undefined} onClick={() => setView('roadmap')}>Trabajos</button>
+        <button className={tab(view === 'mejoras')} aria-current={view === 'mejoras' ? 'page' : undefined} onClick={() => setView('mejoras')}>Mejoras posibles</button>
+      </nav>
       {view === 'roadmap' ? <RoadmapManager {...props} /> : <ImprovementsView />}
     </div>
   );
@@ -89,6 +90,7 @@ export function Dashboard() {
   const [showImport, setShowImport] = useState(false);
   const [focusClientId, setFocusClientId] = useState<string | undefined>();
   const [telemetryFocus, setTelemetryFocus] = useState<TelemetryFocus | undefined>();
+  const [roadmapFocus, setRoadmapFocus] = useState<{ id: string; nonce: number } | undefined>();
   const [homeTickets, setHomeTickets] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [editingService, setEditingService] = useState<Service | null>(null);
@@ -104,7 +106,7 @@ export function Dashboard() {
   const openResult = (d: Doc) => {
     setSearchOpen(false); setSidebarOpen(false);
     if (d.kind === 'servicio') setEditingService(services.find(s => s.id === d.serviceId) ?? null);
-    else if (d.kind === 'roadmap') setActiveTab('roadmap');
+    else if (d.kind === 'roadmap') { setRoadmapFocus({ id: d.id, nonce: Date.now() }); setActiveTab('roadmap'); }
     else if (d.kind === 'ticket') { setHomeTickets(true); setActiveTab('dashboard'); }
     else if (d.kind === 'cliente' || d.kind === 'contacto') { setFocusClientId(d.clientId ?? undefined); setActiveTab('clients'); }
     else setActiveTab('network');
@@ -236,7 +238,7 @@ export function Dashboard() {
           {navItems.map(({ id, label, icon: Icon }) => (
             <button
               key={id}
-              onClick={() => { setTelemetryFocus(undefined); setHomeTickets(false); setActiveTab(id as typeof activeTab); setSidebarOpen(false); }}
+              onClick={() => { setTelemetryFocus(undefined); setRoadmapFocus(undefined); setHomeTickets(false); setActiveTab(id as typeof activeTab); setSidebarOpen(false); }}
               className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm font-medium transition-colors ${
                 activeTab === id
                   ? 'bg-blue-50 text-blue-700'
@@ -300,6 +302,7 @@ export function Dashboard() {
             showTickets={homeTickets}
             onOpenService={(serviceId, view) => { setTelemetryFocus({ serviceId, view, nonce: Date.now() }); setActiveTab('telemetry'); }}
             onOpenClient={clientId => { setTelemetryFocus({ clientId, view: 'cards', nonce: Date.now() }); setActiveTab('telemetry'); }}
+            onOpenWork={id => { setRoadmapFocus({ id, nonce: Date.now() }); setActiveTab('roadmap'); }}
             onNavigate={tab => { if (tab === 'telemetry') setTelemetryFocus({ view: 'backups', nonce: Date.now() }); setActiveTab(tab); }}
           />
         )}
@@ -372,7 +375,7 @@ export function Dashboard() {
         )}
 
         {activeTab === 'roadmap' && (
-          <RoadmapTab clients={clients} services={services} />
+          <RoadmapTab clients={clients} services={services} focus={roadmapFocus} />
         )}
 
         {activeTab === 'hours' && (

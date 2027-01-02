@@ -111,8 +111,6 @@ export type UserSettings = {
   weekly_digest_enabled: boolean;
   weekly_digest_day: number;
   weekly_digest_email?: string;
-  webhook_url?: string;
-  webhook_token?: string;
   created_at: string;
   updated_at: string;
 };
