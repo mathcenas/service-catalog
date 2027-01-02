@@ -21,7 +21,7 @@ function Test-PortListening([int]$port) {
     return [bool](netstat -an | Select-String -Pattern "^\s*TCP\s+\S+:$port\s+\S+\s+(LISTENING|ESCUCHANDO)" -Quiet)
 }
 
-$SCRIPT_VERSION = "1.24.0"
+$SCRIPT_VERSION = "1.25.0"
 
 try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}
 $OutputEncoding = [System.Text.Encoding]::UTF8
@@ -1005,6 +1005,26 @@ try {
         Write-Log "✅ publicado → $($pubItems.Count) direcciones"
     }
 } catch { Write-Log "❌ publicado Error: $($_.Exception.Message)" }
+
+# ---------- Restos del agente de monitoreo viejo ----------
+# Busca monitor-agent (portal anterior: bajaba comandos y los ejecutaba como administrador) en servicios, tareas,
+# procesos y carpetas. Solo avisa al portal interno dónde está: no detiene ni borra nada.
+function Find-LegacyAgent {
+    $rx = 'monitor-agent|MonitorAgent'
+    Get-CimInstance Win32_Service -ErrorAction SilentlyContinue | Where-Object { $_.Name -match $rx -or $_.PathName -match $rx } |
+        ForEach-Object { "servicio: $($_.Name) ($($_.State))" }
+    Get-ScheduledTask -ErrorAction SilentlyContinue | Where-Object { $_.TaskName -match '^Monitor ?Agent$' -or (@($_.Actions | ForEach-Object { "$($_.Execute) $($_.Arguments)" }) -join ' ') -match $rx } |
+        ForEach-Object { "tarea: $($_.TaskPath)$($_.TaskName) ($($_.State))" }
+    $n = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -match 'monitor-agent[a-z-]*\.ps1' }).Count
+    if ($n -gt 0) { "proceso: $n corriendo" }
+    foreach ($d in 'C:\MonitorAgent', 'C:\Scripts\monitor-agent.ps1') { if (Test-Path -LiteralPath $d) { "archivo: $d" } }
+}
+try {
+    $legacyFound = @(Find-LegacyAgent | Where-Object { $_ })
+    $legBody = ConvertTo-Json -InputObject ([ordered]@{ service_id = $SERVICE_ID; items = @(); legacy = $legacyFound }) -Depth 4
+    Invoke-RestMethod -Uri ($HEARTBEAT_URL -replace 'ingest-heartbeat', 'ingest-published') -Method POST -Headers $headers -Body ([Text.Encoding]::UTF8.GetBytes($legBody)) -ErrorAction Stop | Out-Null
+    Write-Log "Agente viejo: $(if ($legacyFound.Count) { $legacyFound -join ' | ' } else { 'no hay' })"
+} catch { Write-Log "❌ agente viejo Error: $($_.Exception.Message)" }
 
 # ---------- Servicios extra en este mismo host ----------
 # Cada servicio de $EXTRA_HEALTH_SERVICES (config.ps1) recibe una copia del heartbeat de hardware.

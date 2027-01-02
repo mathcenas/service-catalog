@@ -4,7 +4,8 @@ import { lookup } from "./via.ts";
 
 // Lo que cada servidor publica (dominios de Nginx Proxy Manager, Tailscale, Cloudflare), informado por
 // system-health. Va a published_services y no a service_heartbeats, que el portal del cliente puede leer.
-//   POST { service_id, items: [{ source, address, scheme, target, public, restricted }] }
+//   POST { service_id, items: [{ source, address, scheme, target, public, restricted }], legacy?: [texto] }
+// legacy: restos del agente de monitoreo viejo en el equipo (tabla interna legacy_agents); [] = revisado, no hay.
 // Lo que se carga a mano en el portal (client_id, note) no se toca. Lo que deja de venir no se borra: queda con
 // su last_seen viejo y el portal lo muestra como "ya no se ve".
 
@@ -60,6 +61,11 @@ Deno.serve(async (req: Request) => {
     const { error } = await supabase.from("published_services").upsert([...rows.values()], { onConflict: "service_id,source,address" });
     if (error) return json({ error: error.message }, 500);
     await checkVia(supabase, body.service_id, [service.ip_public, service.server_ip]);
+  }
+  if (Array.isArray(body.legacy)) {
+    const found = body.legacy.slice(0, 30).map((v: unknown) => text(v, 200)).filter(Boolean);
+    const { error } = await supabase.from("legacy_agents").upsert({ service_id: body.service_id, user_id: service.user_id, found, seen_at: now });
+    if (error) return json({ error: error.message }, 500);
   }
   return json({ success: true, saved: rows.size }, 201);
 });
