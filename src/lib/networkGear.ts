@@ -30,7 +30,7 @@ export const KIND: Record<GearKind, { label: string; ps: string }> = {
 };
 const ORDER = Object.keys(KIND) as GearKind[];
 
-const TAG: Record<string, GearKind> = { tel: 'tel', ap: 'ap', sw: 'sw', switch: 'sw', nvr: 'nvr', cctv: 'nvr', nas: 'nas', srv: 'srv', server: 'srv',
+const TAG: Record<string, GearKind> = { router: 'router', mk: 'router', tel: 'tel', ap: 'ap', sw: 'sw', switch: 'sw', nvr: 'nvr', cctv: 'nvr', nas: 'nas', srv: 'srv', server: 'srv',
   fact: 'fact', pos: 'fact', printer: 'printer', print: 'printer', net: 'net', gw: 'net' };
 const BY_TYPE: Record<string, GearKind> = { router: 'router', mikrotik: 'router', firewall: 'router', switch_managed: 'sw', switch_unmanaged: 'sw',
   ap: 'ap', google_wifi: 'ap', phone: 'tel', nvr: 'nvr', server: 'srv' };
@@ -51,6 +51,7 @@ export function classify(comment: string, host: string): GearKind {
   if (/factura|\bpos\b|\bcaja\b|punto\s*de\s*venta/.test(c)) return 'fact';
   if (/srv|server|servidor|\bhost\b|lenovo|\bvm\b|hyper-?v|proxmox/.test(c)) return 'srv';
   if (/impresora|printer|laserjet|officejet|deskjet|ecotank|epson|brother|kyocera|ricoh|lexmark|\bmfp\b/.test(c)) return 'printer';
+  if (/\brouter\b|mikrotik|\bmk-?\d|\brb\d/.test(c)) return 'router';
   return 'otros';
 }
 
@@ -61,7 +62,7 @@ export const REPORT_FRESH_MS = 9 * HOUR;
 export const LOST_AFTER_MS = 26 * HOUR;
 const age = (iso: string | null, now: number) => (iso ? now - new Date(iso).getTime() : Infinity);
 const isMac = (s: string) => /^([0-9a-f]{2}:){5}[0-9a-f]{2}$/i.test(s.trim());
-const clean = (s: string) => s.replace(/[[(](tel|ap|sw|switch|nvr|cctv|nas|srv|server|fact|pos|printer|print|net|gw)[\])]/gi, '').trim();
+const clean = (s: string) => s.replace(/[[(](router|mk|tel|ap|sw|switch|nvr|cctv|nas|srv|server|fact|pos|printer|print|net|gw)[\])]/gi, '').trim();
 
 /** El último reporte de cada router (vienen ordenados del más nuevo al más viejo) */
 export function latestReports(reports: WatchReport[]): WatchReport[] {
@@ -91,7 +92,10 @@ export function buildGear(reports: WatchReport[], devices: NetDevice[], serviceN
       const key = `${r.clientId}|${n.host}`;
       if (n.disabled || !n.host || watchedKeys.has(key)) continue;
       const comment = n.comment ?? '';
-      const dev = [...known.values()].find(k => k.clientId === r.clientId && k.ip === n.host);
+      const mine = [...known.values()].filter(k => k.clientId === r.clientId && !used.has(k.id));
+      // Un router tiene varias IP: si la vigilada no es la que informa, se reconoce por el nombre
+      const label = clean(comment).toLowerCase();
+      const dev = mine.find(k => k.ip === n.host) ?? (label ? mine.find(k => deviceName(k, serviceName).toLowerCase() === label) : undefined);
       const kind = tagOf(comment) ?? dev?.kind ?? classify(comment, n.host);
       if (kind === 'net') continue;   // Internet lo mira Telemetría: acá van equipos
       watchedKeys.add(key);
