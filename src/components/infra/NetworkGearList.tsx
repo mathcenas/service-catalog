@@ -3,7 +3,7 @@ import { CheckCircle2, Eye } from 'lucide-react';
 import { supabase, type Client, type Service } from '../../lib/supabase';
 import { agoEs } from '../../lib/telemetryRows';
 import { buildGear, KIND, pingScript, type Gear, type GearKind, type GearState, type NetDevice, type Netwatch, type WatchReport } from '../../lib/networkGear';
-import { copyText, matches, type Note } from '../../lib/infra';
+import { copyText, matches, sortNotes, type Note } from '../../lib/infra';
 import { CopyValue, Empty, GroupTitle, LoadError, Panel } from './parts';
 import { NotesBlock } from './NotesBlock';
 
@@ -100,7 +100,7 @@ export function NetworkGearList({ services, clients, clientId, query, notes, onN
         {groups.length === 0 && <Empty>{gear.length ? 'Nada coincide con los filtros.' : 'Ningún router de este cliente informa equipos de red.'}</Empty>}
         {groups.length > 0 && <div className={`hidden px-5 py-2 text-[13px] text-slate-500 ${COLS}`} aria-hidden="true"><span>Equipo</span><span>Tipo</span><span>IP</span><span>Estado</span><span className="text-right">Dato</span></div>}
         {groups.map(g => {
-          const own = services.filter(s => s.client_id === g.id).flatMap(s => notes.get(s.id) ?? []);
+          const own = sortNotes(services.filter(s => s.client_id === g.id).flatMap(s => notes.get(s.id) ?? []));
           const router = data.reports.find(r => r.clientId === g.id)?.serviceId ?? null;
           return (
             <div key={g.id}>
