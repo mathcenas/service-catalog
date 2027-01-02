@@ -7,6 +7,8 @@ Scripts que se ejecutan **en el router** (Terminal de Winbox o SSH) y lo que cor
 | `setup.rsc` | Router (una vez) | Usuario `monitor` de solo lectura (REST) + syslog de seguridad hacia el VPS |
 | `net-topology-report.rsc` | Router (scheduler, cada 1 h) | Manda el router y sus vecinos (LLDP/CDP/MNDP) a la topología del portal |
 | `mk-network-report.rsc` | Router (scheduler, cada 1–8 h) | Redes LAN/WAN, IP pública, DDNS, túneles WireGuard e IPsec, vecinos LLDP (arma el mapa) y seguridad (1.3.0); ticket si un túnel se cae o el firewall no bloquea Internet |
+| `mk-update-install.rsc` | Router (una vez) | Deja al router actualizando solo `mk-network-report` |
+| `mk-update.rsc` | Router (scheduler semanal) | Baja la versión nueva, la prueba y, si no informa, vuelve a la anterior. Lo instala `mk-update-install` |
 | `mk-config-backup.rsc` | Router (scheduler diario + semanal opcional) | Export de la config (sin contraseñas) al portal, con versiones y qué cambió; backup completo semanal a la nube de MikroTik (opcional) |
 | `mk-switch-watch.rsc` | Router (scheduler cada 1 min) | Switches capa 2 por equipos testigo, enlace de puertos del router y equipos sueltos → push a Uptime Kuma (sin abrir NAT) |
 | `mk-baseline.rsc` | Router (a mano, las veces que haga falta) | Aplica el **estándar Cenas** sin cortar servicio (ver abajo) |
@@ -110,8 +112,26 @@ El portal actualiza solo la IP pública, la IP LAN, el modelo, la versión de Ro
 | 1.4.4 | La regla que descarta solo las conexiones nuevas desde la WAN (`connection-state=new`) cuenta como firewall cerrado; la protección contra fuerza bruta de PPTP se detecta leyendo la regla entera |
 | 1.5.0 | Velocidad con la que negocia cada puerto físico |
 | 1.6.0 | **Tráfico** acumulado de cada WAN y de cada túnel IPsec (WireGuard ya lo mandaba). El consumo se ve en **Telemetría → Routers → Ver consumo**. No mide por usuario. Corrige el estado de los peers IPsec cargados por nombre DDNS |
+| 1.7.0 | Toma los datos del router de `cenas-config` si existe (actualización sola) y manda cómo terminó la última (`update_note`) |
 
-**Actualizar el script** sin perder la configuración: abrí el script en el router, copiá tus cuatro valores
+**Que se actualice solo** (`mk-update`): con `mk-network-report` ya instalado e informando, en la terminal del router:
+```
+/tool fetch url="https://raw.githubusercontent.com/mathcenas/service-catalog/main/scripts/mikrotik/mk-update-install.rsc" check-certificate=yes
+```
+```
+/import mk-update-install.rsc
+```
+Saca los datos de ese router del script que ya tiene (no hay que copiar claves), instala la última versión y comprueba que
+informe. Después revisa una vez por semana, a las 04:40. Lo que conviene saber:
+- Cada merge a `main` que cambie `mk-network-report.rsc` llega a todos los routers con `mk-update` en la semana. Subir `scriptVersion` y probarlo antes en un RouterOS virtual (CHR).
+- El reporte corre desde un scheduler con permisos `read,test`: informa, pero no puede cambiar la configuración. El permiso del script no alcanza, porque RouterOS aplica el de quien lo ejecuta.
+- Si la versión nueva no informa, vuelve a la anterior y no insiste con esa. Si el que no responde es el portal, reintenta a la semana.
+- `mk-update` no se actualiza a sí mismo (es el único que puede escribir): si cambia, se corre de nuevo el instalador.
+- No actualiza RouterOS.
+- Ver qué hizo: `/log print where message~"mk-update"`. Forzarlo: `/system script run mk-update`.
+- Sacarlo: `/system scheduler remove mk-update` y `/system script remove mk-update`. El reporte sigue andando.
+
+**Actualizar el script a mano** sin perder la configuración: abrí el script en el router, copiá tus cuatro valores
 (`serviceId`, `ingestSecret`, `supabaseUrl`, `supabaseAnon`), pegá la versión nueva entera y volvé a poner esos valores.
 El scheduler no se toca.
 
