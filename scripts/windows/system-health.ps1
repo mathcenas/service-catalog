@@ -21,7 +21,7 @@ function Test-PortListening([int]$port) {
     return [bool](netstat -an | Select-String -Pattern "^\s*TCP\s+\S+:$port\s+\S+\s+(LISTENING|ESCUCHANDO)" -Quiet)
 }
 
-$SCRIPT_VERSION = "1.23.0"
+$SCRIPT_VERSION = "1.24.0"
 
 try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}
 $OutputEncoding = [System.Text.Encoding]::UTF8
@@ -841,6 +841,48 @@ foreach ($vc in @($VPN_CHECKS)) {
     }
 }
 
+# ---------- Servicios y puertos que tienen que estar andando ----------
+# $SERVICE_CHECKS (config.ps1): la lista se carga en cada equipo, nunca desde la web. Si algo falla se vuelve
+# a probar al minuto (un reinicio del servicio no avisa); si sigue caído, ticket "Problema en el equipo".
+function Test-ServiceCheck($c) {
+    if ($c.service) {
+        $sv = Get-Service -Name "$($c.service)" -ErrorAction SilentlyContinue
+        if (-not $sv) { return "no existe el servicio $($c.service)" }
+        if ("$($sv.Status)" -ne 'Running') { return 'detenido' }
+    }
+    if ($c.port) {
+        $scHost = if ($c.host) { "$($c.host)" } else { '127.0.0.1' }
+        $ok = $false
+        $cli = New-Object Net.Sockets.TcpClient
+        try {
+            $iar = $cli.BeginConnect($scHost, [int]$c.port, $null, $null)
+            if ($iar.AsyncWaitHandle.WaitOne(3000) -and $cli.Connected) { $cli.EndConnect($iar); $ok = $true }
+        } catch {} finally { $cli.Close() }
+        if (-not $ok) { return "no responde el puerto $($c.port)" }
+    }
+    return ''
+}
+$serviceChecks = @()
+$scList = @(@($SERVICE_CHECKS) | Where-Object { $_ -and ($_.service -or $_.port) })
+if ($scList.Count -gt 0) {
+    $scFail = @{}
+    for ($i = 0; $i -lt $scList.Count; $i++) { $scFail[$i] = Test-ServiceCheck $scList[$i] }
+    if (@($scFail.Values | Where-Object { $_ }).Count -gt 0) {
+        Start-Sleep -Seconds $(if ($null -ne $SERVICE_CHECK_WAIT) { [int]$SERVICE_CHECK_WAIT } else { 60 })
+        for ($i = 0; $i -lt $scList.Count; $i++) { if ($scFail[$i]) { $scFail[$i] = Test-ServiceCheck $scList[$i] } }
+    }
+    for ($i = 0; $i -lt $scList.Count; $i++) {
+        $sc = $scList[$i]
+        $scName = if ($sc.name) { "$($sc.name)" } elseif ($sc.service) { "$($sc.service)" } else { "Puerto $($sc.port)" }
+        $serviceChecks += [ordered]@{ name = $scName; ok = (-not $scFail[$i]) }
+        if ($scFail[$i]) {
+            Write-Log "Servicio ${scName}: $($scFail[$i])"
+            $issueList += "Servicio ${scName}: $($scFail[$i])"
+            $hwStatus = 'failed'
+        } else { Write-Log "Servicio ${scName}: OK" }
+    }
+}
+
 $issueList += $osuIssues
 $issues = if ($issueList.Count -gt 0) { $issueList -join ' · ' } else { 'Normal' }
 
@@ -893,6 +935,7 @@ $hwData = @{
         power_events   = $powerEvents
         issues         = $issues
         vpn_checks     = $vpnChecks
+        service_checks = $serviceChecks
         script_name    = 'system-health.ps1'
         os_updates     = $osUpdates
         tailscale      = $tailscale

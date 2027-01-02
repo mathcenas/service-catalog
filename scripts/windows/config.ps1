@@ -2,7 +2,7 @@
 # config.ps1 - Configuracion por cliente/servidor
 # Copiar este archivo por cada cliente y ajustar los valores
 # =============================================================
-$SCRIPT_VERSION = "1.6.5"
+$SCRIPT_VERSION = "1.6.6"
 
 $INGEST_URL    = "https://aguxbtvwljaonagannuz.supabase.co/functions/v1/ingest-backup"
 $HEARTBEAT_URL = "https://aguxbtvwljaonagannuz.supabase.co/functions/v1/ingest-heartbeat"
@@ -67,6 +67,12 @@ $TAILSCALE_IGNORE = ""
 # Ej. Carral → Facturación de Regional por WireGuard:
 #   $VPN_CHECKS = @( @{ name = "WireGuard a Regional (RDP Facturación)"; host = "10.10.10.1"; port = 3389 } )
 $VPN_CHECKS = @()
+
+# Servicios que tienen que estar andando (system-health). Si uno se detiene y sigue asi al minuto, abre ticket.
+# El nombre del servicio va entre comillas SIMPLES: con dobles, PowerShell borra lo que sigue al signo pesos.
+# port es opcional (prueba 127.0.0.1, o host si se indica). Ejemplo:
+#   $SERVICE_CHECKS = @( @{ name = 'SQL Server'; service = 'MSSQL$SQLEXPRESS' }, @{ name = 'IIS'; service = 'W3SVC'; port = 80 } )
+$SERVICE_CHECKS = @()
 
 # Uptime Kuma - Push Monitors (opcional)
 # Pegar la URL base de cada monitor tipo Push. Si esta vacio, no se pinga.
