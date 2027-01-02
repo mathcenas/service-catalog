@@ -42,10 +42,18 @@ export function ServerAccessList({ services, clients, clientId, query, notes, on
   const groups = useMemo(() => {
     const byId = new Map(clients.map(c => [c.id, c]));
     const map = new Map<string, Entry[]>();
+    // Varios equipos detrás del mismo router comparten la IP de Internet: ahí lo que los distingue es la local
+    const publicOf = (s: Service) => `${s.client_id}|${s.ip_public}`;
+    const uses = new Map<string, number>();
+    for (const s of services) if (s.ip_public && s.status !== 'Cancelled') uses.set(publicOf(s), (uses.get(publicOf(s)) ?? 0) + 1);
     for (const s of services) {
       const client = byId.get(s.client_id);
       if (!client || s.status === 'Cancelled' || (clientId !== 'all' && client.id !== clientId)) continue;
       const e = toEntry(s, client);
+      if ((uses.get(publicOf(s)) ?? 0) > 1) {
+        const rank = (label: string) => ['Tailscale', 'Red local', 'Internet'].indexOf(label);
+        e.ips.sort((a, b) => rank(a.label) - rank(b.label));
+      }
       if (!e.domain && !e.anydesk && !e.ips.length && !notes.get(s.id)?.length) continue;
       if (!matches(query, e.name, s.name, e.sub, e.domain, e.anydesk, e.provider, client.company_name, ...e.ips.map(i => i.value))) continue;
       map.set(client.id, [...(map.get(client.id) ?? []), e]);
