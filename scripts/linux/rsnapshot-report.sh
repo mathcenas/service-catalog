@@ -29,7 +29,7 @@
 # Uso: rsnapshot-report.sh [intervalo]     (por defecto daily; también weekly, monthly…)
 #      RSNAP_DRY_RUN=1 rsnapshot-report.sh  → muestra lo que reportaría, sin mandar nada
 # =============================================================
-SCRIPT_VERSION="1.3.2"
+SCRIPT_VERSION="1.3.3"
 
 INTERVAL="${1:-daily}"
 CONF_DIR="${RSNAP_CONF_DIR:-/var/lib/openmediavault/rsnapshot.d}"
@@ -121,11 +121,14 @@ for conf in "${CONFS[@]}"; do
   # Sin dato en el log (OMV lo genera con loglevel 2: rsnapshot no escribe "completed successfully", y el
   # log se puede vaciar al reiniciar): el estado sale de la fecha del snapshot, que rsnapshot actualiza en
   # cada copia. Al día (menos de 1,5 veces la frecuencia) = se copió; más viejo = no se está copiando.
+  # La semanal, la mensual y la anual no copian: toman la más vieja del nivel anterior, así que ya nacen con
+  # varios días (una semanal llega a 13 antes de la próxima). Para esas el límite es el doble más 2 días.
   if [[ -z "$run_at" && "$note" == "sin registro"* ]]; then
     if [[ -d "$snap" ]]; then
       mt="$(stat -c %Y "$snap" 2>/dev/null)"; run_at="$mt"
       age_h=$(( ( $(date +%s) - ${mt:-0} ) / 3600 ))
-      if (( age_h * 2 <= EVERY_H * 3 )); then code=0; note=""
+      max_h=$(( EVERY_H * 3 / 2 )); (( EVERY_H > 24 )) && max_h=$(( EVERY_H * 2 + 48 ))
+      if (( age_h <= max_h )); then code=0; note=""
       else code=1; note="el snapshot no se actualiza desde el $(date -d "@$mt" '+%d/%m %H:%M') (hace $age_h h)"; fi
     else
       code=1; note="no existe el snapshot $snap"
