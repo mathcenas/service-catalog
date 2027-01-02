@@ -35,12 +35,10 @@ const VpsMapView = lazy(() => import('./VpsMapView').then(m => ({ default: m.Vps
 const DependencyView = lazy(() => import('./DependencyView').then(m => ({ default: m.DependencyView })));
 const PublishedView = lazy(() => import('./PublishedView').then(m => ({ default: m.PublishedView })));
 const RunningView = lazy(() => import('./RunningView').then(m => ({ default: m.RunningView })));
-const NetworkInventoryView = lazy(() => import('./NetworkInventoryView').then(m => ({ default: m.NetworkInventoryView })));
-const CriticalDevicesView = lazy(() => import('./CriticalDevicesView').then(m => ({ default: m.CriticalDevicesView })));
 
-/** Red: topología de la red del cliente, lo que se publica (dominios, de quién y en qué servidor), el mapa de un servidor con sus contenedores, qué corre en cada equipo, las dependencias (qué se cae si algo falla), o los equipos críticos sin agente ante un incidente */
+/** Red: topología de la red del cliente, lo que se publica (dominios, de quién y en qué servidor), el mapa de un servidor con sus contenedores, qué corre en cada equipo o las dependencias (qué se cae si algo falla). Las PC y los equipos críticos están en Infraestructura */
 function NetworkTab() {
-  const [view, setView] = useState<'red' | 'publicado' | 'servidores' | 'corre' | 'dependencias' | 'equipos' | 'incidentes'>('red');
+  const [view, setView] = useState<'red' | 'publicado' | 'servidores' | 'corre' | 'dependencias'>('red');
   const pill = (on: boolean) => `px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${on ? 'bg-sky-600 text-white' : 'bg-white border border-slate-200 text-slate-600 hover:text-slate-900'}`;
   return (
     <div className="space-y-3 h-full flex flex-col">
@@ -50,10 +48,8 @@ function NetworkTab() {
         <button className={pill(view === 'servidores')} onClick={() => setView('servidores')}>Servidores</button>
         <button className={pill(view === 'corre')} onClick={() => setView('corre')}>Qué corre</button>
         <button className={pill(view === 'dependencias')} onClick={() => setView('dependencias')}>Dependencias</button>
-        <button className={pill(view === 'equipos')} onClick={() => setView('equipos')}>Equipos</button>
-        <button className={pill(view === 'incidentes')} onClick={() => setView('incidentes')}>Incidentes</button>
       </div>
-      <div className="flex-1 min-h-0">{view === 'red' ? <NetworkTopologyPage /> : view === 'publicado' ? <PublishedView /> : view === 'servidores' ? <VpsMapView /> : view === 'corre' ? <RunningView /> : view === 'dependencias' ? <DependencyView /> : view === 'equipos' ? <NetworkInventoryView /> : <CriticalDevicesView />}</div>
+      <div className="flex-1 min-h-0">{view === 'red' ? <NetworkTopologyPage /> : view === 'publicado' ? <PublishedView /> : view === 'servidores' ? <VpsMapView /> : view === 'corre' ? <RunningView /> : <DependencyView />}</div>
     </div>
   );
 }
@@ -182,7 +178,7 @@ export function Dashboard() {
     { id: 'hours',          label: 'Hours',           icon: Clock },
     { id: 'monthly_summary', label: 'Monthly Summary', icon: CheckCircle2 },
     { id: 'telemetry',       label: 'Telemetry',       icon: Activity },
-    { id: 'infrastructure',  label: 'Infrastructure', icon: Globe },
+    { id: 'infrastructure',  label: 'Infraestructura', icon: Globe },
     { id: 'network',         label: 'Network',        icon: Network },
     { id: 'notifications',   label: 'Notifications',  icon: Bell },
     { id: 'software',        label: 'Software',       icon: MonitorSmartphone },
